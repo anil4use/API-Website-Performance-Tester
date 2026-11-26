@@ -2,8 +2,8 @@
 
 import { useState } from 'react'
 import { AlertTriangle, Shield, X, CheckSquare, Square } from 'lucide-react'
-import type { TestConfig } from '@/lib/types'
-import { fmtNumber, cn } from '@/lib/utils'
+import type { TestConfig } from '../lib/types'
+import { fmtNumber, cn } from '../lib/utils'
 
 interface Props {
   config: TestConfig
@@ -87,18 +87,19 @@ export default function SafetyModal({ config, estimatedRequests, onConfirm, onCa
           </div>
           {isBreakpoint ? (
             <>
+              <p className="text-slate-400">Unpaced burst. Delivered starts are measured during the run. Workload capacity is unknown.</p>
               <div className="flex justify-between">
-                <span className="text-slate-500">Simulated Virtual Users</span>
-                <span className="text-rose-400 font-mono font-bold">{fmtNumber(concurrency)} users</span>
+                <span className="text-slate-500">Requested concurrency</span>
+                <span className="text-rose-400 font-mono font-bold">{fmtNumber(concurrency)}</span>
               </div>
               {targetRps && (
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Target Burst RPS</span>
+                  <span className="text-slate-500">Requested starts/second</span>
                   <span className="text-rose-400 font-mono font-bold">{fmtNumber(targetRps)} req/sec</span>
                 </div>
               )}
               <div className="flex justify-between">
-                <span className="text-slate-500">Burst Duration</span>
+                <span className="text-slate-500">Requested burst duration</span>
                 <span className="text-slate-200 font-mono">{config.breakpoint?.burstDurationSeconds || 5} seconds</span>
               </div>
             </>
@@ -110,9 +111,12 @@ export default function SafetyModal({ config, estimatedRequests, onConfirm, onCa
                   <span className="text-slate-200 font-mono">{fmtNumber(concurrency)} users</span>
                 </div>
               )}
+              {(config.bypass?.maxRps || config.load?.requestsPerSecond || config.endurance?.requestsPerSecond) ? (
+                <p>Rate ceiling: {config.bypass?.maxRps || config.load?.requestsPerSecond || config.endurance?.requestsPerSecond} starts/s (token bucket with one second of initial credit).</p>
+              ) : null}
               {estimatedRequests > 0 && (
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Estimated Requests</span>
+                  <span className="text-slate-500">Requested count</span>
                   <span className="text-yellow-400 font-mono font-bold">{fmtNumber(estimatedRequests)}</span>
                 </div>
               )}

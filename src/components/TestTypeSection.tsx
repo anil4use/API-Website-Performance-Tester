@@ -45,14 +45,14 @@ const TEST_TYPES: TestTypeDef[] = [
     id: 'breakpoint',
     label: 'Breakpoint Burst',
     icon: Flame,
-    description: 'Extreme-scale burst test (up to 100k+ VUs, 1M+ RPS) to deliberately surface breaking points before production.',
+    description: 'Run a timed, unpaced burst. Compare requested volume with measured starts, outcomes, and drain.',
     color: 'text-rose-400',
   },
   {
     id: 'endurance',
     label: 'Endurance / Soak',
     icon: Clock,
-    description: 'Sustained load over a long period. Detects memory leaks and slow degradation.',
+    description: 'Sustained load over a long period. Track client latency and errors over time.',
     color: 'text-emerald-400',
   },
   {

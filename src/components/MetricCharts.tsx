@@ -4,11 +4,12 @@ import {
   LineChart, Line, AreaChart, Area, BarChart, Bar,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from 'recharts'
-import type { TimeSeriesPoint } from '@/lib/types'
-import { fmtMs } from '@/lib/utils'
+import type { RateWindow, TimeSeriesPoint } from '../lib/types'
+import { fmtMs } from '../lib/utils'
 import { format } from 'date-fns'
 
 interface Props {
+  windows?: RateWindow[]
   timeSeries: TimeSeriesPoint[]
 }
 
@@ -38,8 +39,8 @@ const tooltipProps = {
   labelStyle: { color: '#64748b', marginBottom: '4px' },
 }
 
-export default function MetricCharts({ timeSeries }: Props) {
-  if (timeSeries.length < 2) {
+export default function MetricCharts({ timeSeries, windows }: Props) {
+  if (!timeSeries.length && !windows?.length) {
     return (
       <div className="text-xs text-slate-600 text-center py-8">
         Collecting data — charts appear after a few seconds…
@@ -58,7 +59,20 @@ export default function MetricCharts({ timeSeries }: Props) {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       {/* Requests/sec */}
-      <ChartCard title="Throughput (req/sec)">
+      {windows ? <ChartCard title="Client events per UTC second [start, start + 1s)">
+        <ResponsiveContainer width="100%" height={180}>
+          <BarChart data={windows}>
+            <XAxis dataKey="from" tickFormatter={fmtTime} tick={tickStyle} />
+            <YAxis tick={tickStyle} />
+            <Tooltip {...tooltipProps} labelFormatter={ts => new Date(Number(ts)).toISOString()} />
+            <Legend />
+            <Bar dataKey="starts" name="Starts" fill="#60a5fa" />
+            <Bar dataKey="responses" name="HTTP responses" fill="#a78bfa" />
+            <Bar dataKey="successes" name="Successes" fill="#34d399" />
+            <Bar dataKey="transportFailures" name="Transport failures" fill="#f87171" />
+          </BarChart>
+        </ResponsiveContainer>
+      </ChartCard> : <ChartCard title="Recorded outcomes/s over previous 5s">
         <ResponsiveContainer width="100%" height={180}>
           <AreaChart data={data}>
             <defs>
@@ -74,7 +88,7 @@ export default function MetricCharts({ timeSeries }: Props) {
             <Area type="monotone" dataKey="requestsPerSecond" stroke="#3b82f6" fill="url(#rpsGrad)" strokeWidth={2} dot={false} />
           </AreaChart>
         </ResponsiveContainer>
-      </ChartCard>
+      </ChartCard>}
 
       {/* Response time */}
       <ChartCard title="Response Time (ms)">
@@ -120,7 +134,8 @@ export default function MetricCharts({ timeSeries }: Props) {
             <YAxis tick={tickStyle} width={45} />
             <Tooltip {...tooltipProps} />
             <Legend iconSize={8} wrapperStyle={{ fontSize: '10px', color: '#64748b' }} />
-            <Line type="monotone" dataKey="concurrency" name="Concurrency" stroke="#a78bfa" strokeWidth={2} dot={false} />
+            <Line type="monotone" dataKey="concurrency" name="Configured concurrency" stroke="#a78bfa" strokeWidth={2} dot={false} />
+            <Line type="stepAfter" dataKey="inFlight" name="Measured in flight" stroke="#60a5fa" dot={false} />
             <Line type="monotone" dataKey="status2xx" name="2xx" stroke="#34d399" strokeWidth={1} dot={false} />
             <Line type="monotone" dataKey="status429" name="429" stroke="#fb923c" strokeWidth={1.5} dot={false} strokeDasharray="3 2" />
             <Line type="monotone" dataKey="status5xx" name="5xx" stroke="#f87171" strokeWidth={1.5} dot={false} strokeDasharray="3 2" />

@@ -22,7 +22,7 @@ export type ContentType =
   | 'application/xml'
   | 'none'
 
-export type TestStatus = 'pending' | 'running' | 'paused' | 'completed' | 'stopped' | 'failed'
+export type TestStatus = 'pending' | 'running' | 'stopping' | 'paused' | 'completed' | 'stopped' | 'failed'
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 
@@ -168,7 +168,33 @@ export interface TestConfig {
 
 // ─── Metrics ─────────────────────────────────────────────────────────────────
 
+export interface RateWindow {
+  from: number
+  to: number
+  starts: number
+  responses: number
+  successes: number
+  transportFailures: number
+}
+
+export interface AttemptAccounting {
+  scheduled: number
+  started: number
+  setupFailures: number
+  inFlight: number
+  peakInFlight: number
+  burstStartedAt: number | null
+  burstEndsAt: number | null
+  startsInBurst: number | null
+  outstandingAtBurstEnd: number | null
+  drainCompletions: number | null
+  finalizedAt: number | null
+  windows: RateWindow[]
+}
+
 export interface RequestResult {
+  attemptId?: string
+  startedAt?: number | null
   timestamp: number
   statusCode: number
   responseTime: number   // ms
@@ -183,6 +209,7 @@ export interface RequestResult {
 }
 
 export interface TimeSeriesPoint {
+  inFlight?: number
   timestamp: number
   requestsPerSecond: number
   avgResponseTime: number
@@ -197,6 +224,7 @@ export interface TimeSeriesPoint {
 }
 
 export interface AggregatedMetrics {
+  accounting?: AttemptAccounting
   testId: string
   timestamp: number
   elapsed: number  // ms
@@ -296,6 +324,8 @@ export interface TestRun {
 }
 
 export interface TestReport {
+  measurements?: { verdict: string; rows: Record<string, string | number | null> }
+  status?: TestStatus
   id: string
   testId: string
   target: string
@@ -357,6 +387,7 @@ export interface WorkerConfig {
 export interface WorkerMetricsMessage {
   type: 'metrics'
   data: {
+    accounting?: AttemptAccounting
     newResults: RequestResult[]
     currentConcurrency: number
     stressLevel?: number
@@ -403,8 +434,8 @@ export interface ClusterStatus {
   token: string
   totalAgents: number
   connectedAgents: RemoteAgent[]
-  singleNodeEstimatedRps: number
-  totalClusterEstimatedRps: number
+  singleNodeEstimatedRps: number | null
+  totalClusterEstimatedRps: number | null
 }
 
 // ─── Safety ───────────────────────────────────────────────────────────────────

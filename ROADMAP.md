@@ -1,9 +1,10 @@
 # API Performance Tester — Full Roadmap
 
 **Project:** Local API & Website Performance Testing Platform  
-**Stack:** Next.js 14, TypeScript, Tailwind CSS, MongoDB, Node.js worker_threads  
+**Stack:** Next.js 14, TypeScript, Tailwind CSS, Node.js worker_threads
+
 **Port:** 4004  
-**Last updated:** 2026-09-29
+**V2 release scope:** [V2 release plan](./V2-PLAN.md). The later phases below form the broader product backlog.
 
 ---
 
@@ -12,7 +13,7 @@
 ### Infrastructure
 - [x] Next.js 14 App Router on port 4004
 - [x] TypeScript + Tailwind CSS
-- [x] MongoDB history (`test_history` collection)
+- [x] In-memory run and report storage
 - [x] Plain JS worker (`load-worker.js`) via `worker_threads`
 - [x] SSE live streaming endpoint (`/api/tests/[id]/stream`)
 - [x] URL state persistence (Base64 encoded — shareable links)
@@ -44,7 +45,7 @@
 - [x] Request breakdown (2xx, 3xx, 4xx, 429, 5xx, timeouts, failures)
 - [x] Rule-based auto-generated observations
 - [x] Export: JSON / CSV / HTML
-- [x] MongoDB-backed history panel (view, delete past tests)
+- [ ] File-based report history and comparison (v2)
 
 ---
 

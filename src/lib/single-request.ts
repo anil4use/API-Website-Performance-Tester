@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto'
 import https from 'https'
 import http from 'http'
 import { URL } from 'url'
@@ -61,7 +62,7 @@ export async function executeSingleRequest(
         port: currentUrl.port || (isHttps ? 443 : 80),
         path: currentUrl.pathname + currentUrl.search,
         method: config.method,
-        headers,
+        headers: { ...headers, 'x-perf-attempt-id': randomUUID() },
         timeout: config.timeout || 30000,
       }
 

@@ -1,0 +1,45 @@
+{
+  "testId": "v1-november-26",
+  "testType": "breakpoint",
+  "testName": "November 26 offline regression",
+  "target": "unknown",
+  "duration": 35000,
+  "config": {
+    "breakpoint": {
+      "distributedNodes": 1,
+      "targetVirtualUsers": 100000,
+      "targetRequestsPerSecond": 1000000,
+      "burstDurationSeconds": 5
+    }
+  },
+  "metrics": {
+    "totalRequests": 714,
+    "successfulRequests": 195,
+    "failedRequests": 519,
+    "status2xx": 195,
+    "status3xx": 0,
+    "status4xx": 0,
+    "status429": 0,
+    "status5xx": 28,
+    "timeouts": 0,
+    "connectionFailures": 491,
+    "avgResponseTime": 19084,
+    "minResponseTime": 5450,
+    "maxResponseTime": 33960,
+    "p50": 22170,
+    "p75": 22700,
+    "p90": 22870,
+    "p95": 22928,
+    "p99": 24574,
+    "p999": 33960,
+    "errorRate": 72.69,
+    "requestsPerSecond": 20.1,
+    "achievedRps": 24,
+    "achievedVirtualUsers": 5000,
+    "aborted": false
+  },
+  "observations": [
+    "System Survived Extreme Burst"
+  ],
+  "timeSeries": []
+}

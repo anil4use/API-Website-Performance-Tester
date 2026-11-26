@@ -14,29 +14,6 @@ export function aggregateResults(
   previousTimeSeries: TimeSeriesPoint[],
   stressLevel?: number
 ): AggregatedMetrics {
-  if (results.length === 0) {
-    return {
-      testId,
-      timestamp: Date.now(),
-      elapsed,
-      totalRequests: 0,
-      successfulRequests: 0,
-      failedRequests: 0,
-      requestsPerSecond: 0,
-      currentConcurrency,
-      avgResponseTime: 0,
-      minResponseTime: 0,
-      maxResponseTime: 0,
-      p50: 0, p75: 0, p90: 0, p95: 0, p99: 0, p999: 0,
-      status2xx: 0, status3xx: 0, status4xx: 0, status5xx: 0, status429: 0,
-      timeouts: 0, connectionFailures: 0, rateLimitedRequests: 0,
-      errorRate: 0,
-      errors: [],
-      timeSeries: previousTimeSeries,
-      stressLevel,
-    }
-  }
-
   const times = results.map(r => r.responseTime).sort((a, b) => a - b)
   const successful = results.filter(r => r.statusCode >= 200 && r.statusCode < 400 && !r.error)
   const failed = results.filter(r => r.statusCode === 0 || r.statusCode >= 400 || !!r.error)
@@ -61,14 +38,14 @@ export function aggregateResults(
 
   const elapsedSec = elapsed / 1000
   const rps = elapsedSec > 0 ? results.length / elapsedSec : 0
-  const avgTime = times.reduce((a, b) => a + b, 0) / times.length
+  const avgTime = times.length ? times.reduce((a, b) => a + b, 0) / times.length : 0
 
-  // Build time series point (last 60s window)
-  const now = Date.now()
+  // Outcome and latency samples over the preceding five seconds.
+  const now = performance.timeOrigin + performance.now()
   const windowStart = now - 5000
-  const windowResults = results.filter(r => r.timestamp >= windowStart)
+  const windowResults = results.filter(r => r.timestamp >= windowStart && r.timestamp < now)
   const windowTimes = windowResults.map(r => r.responseTime).sort((a, b) => a - b)
-  const windowFailed = windowResults.filter(r => r.error || r.statusCode === 0 || r.statusCode >= 500).length
+  const windowFailed = windowResults.filter(r => r.error || r.statusCode === 0 || r.statusCode >= 400).length
 
   const newPoint: TimeSeriesPoint = {
     timestamp: now,
@@ -119,7 +96,7 @@ export function aggregateResults(
   }
 }
 
-export function generateObservations(metrics: AggregatedMetrics, testType: string): string[] {
+export function generateObservations(metrics: AggregatedMetrics): string[] {
   const obs: string[] = []
   const { totalRequests, errorRate, status429, status5xx, timeouts, p95, p99, avgResponseTime, requestsPerSecond } = metrics
 
@@ -148,11 +125,7 @@ export function generateObservations(metrics: AggregatedMetrics, testType: strin
   // Server errors
   if (status5xx > 0) {
     const pct = ((status5xx / totalRequests) * 100).toFixed(1)
-    if (status5xx > totalRequests * 0.05) {
-      obs.push(`Elevated server errors: ${status5xx} HTTP 5xx responses (${pct}%) — target may be under stress.`)
-    } else {
-      obs.push(`Server errors observed: ${status5xx} HTTP 5xx responses (${pct}%).`)
-    }
+    obs.push(`Recorded ${status5xx} HTTP 5xx responses (${pct}% of outcomes).`)
   }
 
   // Timeouts
@@ -162,33 +135,7 @@ export function generateObservations(metrics: AggregatedMetrics, testType: strin
   }
 
   // Throughput
-  obs.push(`Throughput: ${requestsPerSecond.toFixed(1)} requests/second.`)
-
-  // Test-specific
-  if (testType === 'stress') {
-    obs.push('Stress test: concurrency was increased progressively. Review the time series for breakpoints where error rate or latency increased significantly.')
-  } else if (testType === 'spike') {
-    obs.push('Spike test: traffic was suddenly increased then returned to baseline. Check the time series for recovery behavior.')
-  } else if (testType === 'rate-limit') {
-    obs.push('Rate limit test: requests were sent to observe rate limiting behavior. HTTP 429 counts indicate the limit threshold.')
-  } else if (testType === 'endurance') {
-    obs.push('Endurance test: sustained load was applied over time. Review the time series for any gradual degradation patterns.')
-  } else if (testType === 'breakpoint') {
-    if (metrics.aborted && metrics.breakingPoint) {
-      obs.push(`BREAKING POINT TRIPPED at ${new Date(metrics.breakingPoint.timestamp).toLocaleTimeString()}: ${metrics.breakingPoint.reason} (Load: ${metrics.breakingPoint.rps.toLocaleString()} RPS at ${metrics.breakingPoint.concurrency.toLocaleString()} VUs).`)
-    } else {
-      obs.push(`Target survived the full extreme burst duration without tripping abort thresholds. Peak throughput achieved: ${(metrics.achievedRps ?? Math.round(requestsPerSecond)).toLocaleString()} RPS.`)
-    }
-    if (metrics.bottleneckHint) {
-      obs.push(`Bottleneck diagnosis: ${metrics.bottleneckHint}`)
-    }
-    if (metrics.honestyCheck) {
-      obs.push(`Test-rig honesty check: ${metrics.honestyCheck.message}`)
-    }
-    if (metrics.recoveryTimeMs && metrics.recoveryTimeMs > 0) {
-      obs.push(`Estimated post-burst recovery time: ${(metrics.recoveryTimeMs / 1000).toFixed(1)}s.`)
-    }
-  }
+  obs.push(`Recorded outcomes per second over the whole run: ${requestsPerSecond.toFixed(1)}.`)
 
   return obs
 }

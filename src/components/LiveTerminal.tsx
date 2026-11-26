@@ -100,7 +100,7 @@ export default function LiveTerminal({ logs, method }: Props) {
           <span className="text-slate-500 text-[11px]">live request stream</span>
         </div>
         <div className="flex items-center gap-4 text-[10px] text-slate-600">
-          <span className="tabular-nums">{logs.length.toLocaleString()} req</span>
+          <span className="tabular-nums">{logs.length.toLocaleString()} buffered entries</span>
           <span className="text-slate-700">{method}</span>
         </div>
       </div>

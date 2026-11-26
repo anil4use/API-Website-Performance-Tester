@@ -4,21 +4,60 @@ const https = require('https')
 const http = require('http')
 const { URL } = require('url')
 
-// CRITICAL: Node.js defaults to maxSockets=5 which throttles concurrency to a crawl.
-// Set to Infinity so all concurrent requests fire simultaneously.
 http.globalAgent = new http.Agent({ maxSockets: Infinity, keepAlive: false })
 https.globalAgent = new https.Agent({ maxSockets: Infinity, keepAlive: false })
 
 const config = workerData
+const attemptPrefix = require('crypto').randomUUID()
+const clock = () => performance.timeOrigin + performance.now()
+let scheduled = 0
+let started = 0
+let outstanding = 0
+let peakInFlight = 0
+let startsInBurst = 0
+let completedInBurst = 0
+let drainCompletions = 0
+let setupFailures = 0
+let burstStartedAt = null
+let burstEndsAt = null
+let finalizedAt = null
+const rateWindows = []
+const firstWindow = Math.floor(clock() / 1000) * 1000
+
+// Fixed, half-open UTC seconds. Each event contributes to exactly one bucket.
+function windowAt(ts) {
+  const index = Math.floor((ts - firstWindow) / 1000)
+  while (rateWindows.length <= index) {
+    const from = firstWindow + rateWindows.length * 1000
+    rateWindows.push({ from, to: from + 1000, starts: 0, responses: 0, successes: 0, transportFailures: 0 })
+  }
+  return rateWindows[index]
+}
+
+function endBurst(ts) {
+  if (burstEndsAt !== null) burstEndsAt = Math.min(burstEndsAt, ts)
+}
+
+function snapshot(now) {
+  windowAt(now)
+  const pastBurst = burstEndsAt !== null && now >= burstEndsAt
+  return {
+    scheduled, started, peakInFlight, inFlight: outstanding, setupFailures,
+    burstStartedAt, burstEndsAt, finalizedAt,
+    startsInBurst: burstStartedAt === null ? null : startsInBurst,
+    outstandingAtBurstEnd: pastBurst ? startsInBurst - completedInBurst : null,
+    drainCompletions: pastBurst ? drainCompletions : null,
+    windows: rateWindows,
+  }
+}
 
 let stopped = false
 let paused = false
 let totalSent = 0
 let currentConcurrency = 0
-let activeSlots = 0
 
 parentPort.on('message', (msg) => {
-  if (msg.type === 'stop') stopped = true
+  if (msg.type === 'stop') { stopped = true; endBurst(clock()) }
   if (msg.type === 'pause') paused = true
   if (msg.type === 'resume') paused = false
 })
@@ -37,29 +76,32 @@ function initGlobalRateLimit() {
   // Support target RPS from bypass.maxRps, load.requestsPerSecond
   const rps = config.bypass?.maxRps ||
     config.load?.requestsPerSecond ||
+    config.endurance?.requestsPerSecond ||
     0
 
   if (rps && rps > 0) {
     gMaxTokens = rps
     gTokens = rps
     gRefillPerMs = rps / 1000
-    gLastRefill = Date.now()
+    gLastRefill = clock()
   }
 }
 
-async function acquireGlobalToken() {
-  if (gMaxTokens === Infinity) return
-  while (true) {
-    const now = Date.now()
+async function acquireGlobalToken(deadline) {
+  while (!stopped && clock() < deadline) {
+    if (paused) { await sleep(25); continue }
+    if (gMaxTokens === Infinity) return true
+    const now = clock()
     const elapsed = now - gLastRefill
     gTokens = Math.min(gMaxTokens, gTokens + elapsed * gRefillPerMs)
     gLastRefill = now
     if (gTokens >= 1) {
       gTokens -= 1
-      return
+      return true
     }
     await sleep(2)
   }
+  return false
 }
 
 // ── Bypass helpers ───────────────────────────────────────────────────────────
@@ -131,87 +173,116 @@ function buildBypassHeaders() {
   return extra
 }
 
-function runSingleRequest() {
-  return new Promise((resolve) => {
-    const start = performance.now()
-    let statusCode = 0
-    let responseSize = 0
-    let error
-    let isTimeout = false
-    let isConnectionFailure = false
-
-    let url
-    try {
-      url = new URL(config.url)
-    } catch {
-      resolve({ timestamp: Date.now(), statusCode: 0, responseTime: 0, responseSize: 0, error: 'Invalid URL', isTimeout: false, isConnectionFailure: true })
-      return
+async function runSingleRequest(attemptId) {
+  let startedAt = null
+  const begin = performance.now()
+  const result = await send().catch(err => ({
+    timestamp: clock(), statusCode: 0, responseTime: performance.now() - begin, responseSize: 0,
+    error: err.message, isTimeout: false, isConnectionFailure: startedAt !== null,
+  }))
+  result.attemptId = attemptId
+  result.startedAt = startedAt
+  if (startedAt === null) {
+    setupFailures++
+  } else {
+    outstanding--
+    const bucket = windowAt(result.timestamp)
+    if (result.statusCode > 0) {
+      bucket.responses++
+      if (result.statusCode >= 200 && result.statusCode < 400) bucket.successes++
+    } else {
+      bucket.transportFailures++
     }
-
-    const isHttps = url.protocol === 'https:'
-    const lib = isHttps ? https : http
-    const timeout = config.timeout || 30000
-
-    const options = {
-      hostname: url.hostname,
-      port: url.port || (isHttps ? 443 : 80),
-      path: url.pathname + url.search,
-      method: config.method || 'GET',
-      headers: { ...config.headers, ...buildBypassHeaders() },
-      timeout,
+    if (burstEndsAt !== null) {
+      if (result.timestamp < burstEndsAt) completedInBurst++
+      else drainCompletions++
     }
+  }
+  pendingResults.push(result)
+  pendingLogs.push({ attemptId, startedAt, ts: result.timestamp, s: result.statusCode,
+    l: Math.round(result.responseTime), e: result.error || null, sz: result.responseSize, bs: result.bodySnippet || null })
+  maybeSendMetrics()
+  return result
 
-    const req = lib.request(options, (res) => {
-      statusCode = res.statusCode || 0
-      // Parse Retry-After header (value in seconds)
-      let retryAfter = 0
-      const raHeader = res.headers['retry-after']
-      if (raHeader) retryAfter = parseInt(raHeader) * 1000 || 0
-      const chunks = []
-      res.on('data', (chunk) => chunks.push(chunk))
-      res.on('end', () => {
-        const body = Buffer.concat(chunks)
-        responseSize = body.length
-        const bodySnippet = body.toString('utf8', 0, 200).replace(/\s+/g, ' ').trim()
-        const responseTime = performance.now() - start
-        resolve({ timestamp: Date.now(), statusCode, responseTime, responseSize, bodySnippet, retryAfter, error, isTimeout: false, isConnectionFailure: false })
+  function send() {
+    return new Promise((resolve) => {
+      const start = performance.now()
+      let statusCode = 0
+      let responseSize = 0
+
+      const url = new URL(config.url)
+      const isHttps = url.protocol === 'https:'
+      const lib = isHttps ? https : http
+      const timeout = config.timeout || 30000
+
+      const options = {
+        hostname: url.hostname,
+        port: url.port || (isHttps ? 443 : 80),
+        path: url.pathname + url.search,
+        method: config.method || 'GET',
+        headers: { ...config.headers, ...buildBypassHeaders(), 'x-perf-attempt-id': attemptId },
+        timeout,
+      }
+
+      const dispatchAt = clock()
+      const req = lib.request(options, (res) => {
+        statusCode = res.statusCode || 0
+        // Parse Retry-After header (value in seconds)
+        let retryAfter = 0
+        const raHeader = res.headers['retry-after']
+        if (raHeader) retryAfter = parseInt(raHeader) * 1000 || 0
+        const chunks = []
+        res.on('data', (chunk) => chunks.push(chunk))
+        res.on('end', () => {
+          const body = Buffer.concat(chunks)
+          responseSize = body.length
+          const bodySnippet = body.toString('utf8', 0, 200).replace(/\s+/g, ' ').trim()
+          const responseTime = performance.now() - start
+          resolve({ timestamp: clock(), statusCode, responseTime, responseSize, bodySnippet, retryAfter, isTimeout: false, isConnectionFailure: false })
+        })
+        res.on('error', (err) => {
+          const responseTime = performance.now() - start
+          resolve({ timestamp: clock(), statusCode: 0, responseTime, responseSize: 0, error: err.message, isTimeout: false, isConnectionFailure: true })
+        })
       })
-      res.on('error', (err) => {
+
+      startedAt = dispatchAt
+      started++
+      outstanding++
+      peakInFlight = Math.max(peakInFlight, outstanding)
+      windowAt(dispatchAt).starts++
+      if (burstEndsAt !== null && dispatchAt < burstEndsAt) startsInBurst++
+
+      req.on('timeout', () => {
+        req.destroy()
         const responseTime = performance.now() - start
-        resolve({ timestamp: Date.now(), statusCode: 0, responseTime, responseSize: 0, error: err.message, isTimeout: false, isConnectionFailure: true })
+        resolve({ timestamp: clock(), statusCode: 0, responseTime, responseSize: 0, error: 'timeout', isTimeout: true, isConnectionFailure: false })
       })
-    })
 
-    req.on('timeout', () => {
-      isTimeout = true
-      req.destroy()
-      const responseTime = performance.now() - start
-      resolve({ timestamp: Date.now(), statusCode: 0, responseTime, responseSize: 0, error: 'timeout', isTimeout: true, isConnectionFailure: false })
-    })
+      req.on('error', (err) => {
+        const responseTime = performance.now() - start
+        resolve({ timestamp: clock(), statusCode: 0, responseTime, responseSize: 0, error: err.message, isTimeout: false, isConnectionFailure: true })
+      })
 
-    req.on('error', (err) => {
-      const responseTime = performance.now() - start
-      resolve({ timestamp: Date.now(), statusCode: 0, responseTime, responseSize: 0, error: err.message, isTimeout: false, isConnectionFailure: true })
+      if (config.body && config.method && ['POST', 'PUT', 'PATCH'].includes(config.method)) {
+        req.write(config.body)
+      }
+      req.end()
     })
-
-    if (config.body && config.method && ['POST', 'PUT', 'PATCH'].includes(config.method)) {
-      req.write(config.body)
-    }
-    req.end()
-  })
+  }
 }
 
 const pendingResults = []
 const pendingLogs = []
-let lastMetricsSend = Date.now()
+let lastMetricsSend = clock()
 let breakingPointMarker = null
 let aborted = false
 let abortReason = ''
 let consecutiveTimeouts = 0
-let peakInFlight = 0  // real max concurrent connections ever open simultaneously
+
 
 function maybeSendMetrics(force) {
-  const now = Date.now()
+  const now = clock()
   if (force || now - lastMetricsSend >= 400) {
     const toSend = pendingResults.splice(0)
     const logs = pendingLogs.splice(0)
@@ -220,7 +291,7 @@ function maybeSendMetrics(force) {
       data: {
         newResults: toSend,
         currentConcurrency,
-        peakInFlight,  // actual max concurrent connections ever open (honest VU count)
+        accounting: snapshot(now),
         stressLevel: undefined,
         breakingPoint: breakingPointMarker,
         aborted,
@@ -243,35 +314,28 @@ async function waitWhilePaused() {
 }
 
 // Shared: run one request with global rate limit, auto-retry on 429, and pacing delay
-async function executeRequest() {
-  // Wait for global rate limit token before firing
-  await acquireGlobalToken()
+async function executeRequest(deadline = Infinity) {
+  async function dispatchAttempt() {
+    const id = attemptPrefix + '-' + (++scheduled)
+    if (!await acquireGlobalToken(deadline) || stopped || clock() >= deadline) return null
+    return runSingleRequest(id)
+  }
 
-  let result = await runSingleRequest()
+  let result = await dispatchAttempt()
 
   // Auto-retry on 429 — up to 3 attempts, respects Retry-After header
-  if (result.statusCode === 429 && config.bypass?.retryOn429) {
-    for (let attempt = 0; attempt < 3 && result.statusCode === 429; attempt++) {
+  if (result?.statusCode === 429 && config.bypass?.retryOn429) {
+    for (let attempt = 0; attempt < 3 && !stopped && clock() < deadline && result?.statusCode === 429; attempt++) {
       // Prefer server's Retry-After over our configured delay
       const wait = result.retryAfter > 0
         ? result.retryAfter
         : (config.bypass.retryDelay > 0 ? config.bypass.retryDelay : 1000) * (attempt + 1)
-      await sleep(wait)
-      await acquireGlobalToken()
-      result = await runSingleRequest()
+      const resumeAt = Math.min(clock() + wait, deadline)
+      while (!stopped && clock() < resumeAt) await sleep(Math.min(100, resumeAt - clock()))
+      if (stopped || clock() >= deadline) break
+      result = await dispatchAttempt()
     }
   }
-
-  pendingResults.push(result)
-  pendingLogs.push({
-    ts: result.timestamp,
-    s: result.statusCode,
-    l: Math.round(result.responseTime),
-    e: result.error || null,
-    sz: result.responseSize,
-    bs: result.bodySnippet || null,
-  })
-  maybeSendMetrics()
 
   // Per-slot pacing delay
   if (config.bypass?.requestDelay > 0) {
@@ -290,7 +354,7 @@ async function runLoadTest() {
   const durationMs = load.duration ? load.duration * 1000 : Infinity
   const rampUpMs = (load.rampUpTime || 0) * 1000
   const rampDownMs = (load.rampDownTime || 0) * 1000
-  const startTime = Date.now()
+  const startTime = clock()
 
   currentConcurrency = rampUpMs > 0 ? 1 : concurrency
 
@@ -328,20 +392,17 @@ async function runLoadTest() {
     }, rampDownStartOffset)
   }
 
-  async function runSlot() {
-    activeSlots++
+  async function runSlot(slotIndex) {
     while (!stopped) {
-      if (paused) { await waitWhilePaused(); continue }
-      if (totalSent >= totalRequests) break
-      if (Date.now() - startTime > durationMs) break
-      if (activeSlots > currentConcurrency) { await sleep(10); continue }
+      if (totalSent >= totalRequests || clock() - startTime >= durationMs) break
+      if (paused) { await sleep(50); continue }
+      if (slotIndex >= currentConcurrency) { await sleep(10); continue }
       totalSent++
-      await executeRequest()
+      await executeRequest(startTime + durationMs)
     }
-    activeSlots--
   }
 
-  await Promise.all(Array.from({ length: concurrency }, () => runSlot()))
+  await Promise.all(Array.from({ length: concurrency }, (_, i) => runSlot(i)))
   if (rampTimer) clearInterval(rampTimer)
   if (rampDownTimer) clearInterval(rampDownTimer)
   if (rampDownScheduled) clearTimeout(rampDownScheduled)
@@ -349,17 +410,17 @@ async function runLoadTest() {
 }
 
 async function runPhase(concurrency, durationMs) {
-  const phaseStart = Date.now()
-  activeSlots = 0
+  const phaseStart = clock()
+
 
   async function runSlot() {
-    activeSlots++
-    while (!stopped && Date.now() - phaseStart < durationMs) {
+
+    while (!stopped && clock() - phaseStart < durationMs) {
       if (paused) { await waitWhilePaused(); continue }
       totalSent++
-      await executeRequest()
+      await executeRequest(phaseStart + durationMs)
     }
-    activeSlots--
+
   }
 
   await Promise.all(Array.from({ length: concurrency }, () => runSlot()))
@@ -380,24 +441,24 @@ async function runStressTest() {
     // If rampBetweenLevels is configured and not the first level, smoothly ramp from previous level
     if (rampBetweenMs > 0 && i > 0) {
       const prevLevel = levels[i - 1]
-      const rampStart = Date.now()
+      const rampStart = clock()
       const rampSlots = Math.max(prevLevel, level)
-      activeSlots = 0
 
-      async function rampSlot() {
-        activeSlots++
-        while (!stopped && Date.now() - rampStart < rampBetweenMs) {
+
+      async function rampSlot(slotIndex) {
+
+        while (!stopped && clock() - rampStart < rampBetweenMs) {
           if (paused) { await waitWhilePaused(); continue }
-          const progress = Math.min(1, (Date.now() - rampStart) / rampBetweenMs)
+          const progress = Math.min(1, (clock() - rampStart) / rampBetweenMs)
           currentConcurrency = Math.round(prevLevel + (level - prevLevel) * progress)
-          if (activeSlots > currentConcurrency) { await sleep(10); continue }
+          if (slotIndex >= currentConcurrency) { await sleep(10); continue }
           totalSent++
-          await executeRequest()
+          await executeRequest(rampStart + rampBetweenMs)
         }
-        activeSlots--
+
       }
 
-      await Promise.all(Array.from({ length: rampSlots }, () => rampSlot()))
+      await Promise.all(Array.from({ length: rampSlots }, (_, i) => rampSlot(i)))
       if (stopped) break
     }
 
@@ -438,13 +499,13 @@ async function runRateLimitTest() {
   currentConcurrency = rl.concurrency
 
   async function runSlot() {
-    activeSlots++
+
     while (!stopped && totalSent < rl.totalRequests) {
       if (paused) { await waitWhilePaused(); continue }
       totalSent++
       await executeRequest()
     }
-    activeSlots--
+
   }
 
   await Promise.all(Array.from({ length: rl.concurrency }, () => runSlot()))
@@ -460,20 +521,7 @@ async function runBreakpointTest() {
   const abortConds = bp.abortConditions || { maxErrorRatePercent: 50, maxP99LatencyMs: 30000, consecutiveTimeoutLimit: 500 }
   const rampStrategy = bp.rampStrategy || 'instant'
 
-  // ── Persistent keep-alive connection pool ─────────────────────────────────
-  // With keepAlive:false (the default), every request = a fresh TLS handshake.
-  // Cloudflare / CDNs see this as a SYN flood and hold each connection for
-  // 7-10 seconds before RST-ing it ("slow reset" DDoS defense).
-  //
-  // With keepAlive:true and a controlled pool size, we reuse connections:
-  //   - Far fewer TLS handshakes = lower per-request overhead
-  //   - CDN sees steady HTTP traffic, not a SYN flood — much less aggressive blocking
-  //   - Each persistent connection can serve many requests in sequence
-  //   - Realistic throughput: pool_size × (1000ms / avg_RTT_ms) = RPS estimate
-  //
-  // Pool size: min(targetVUs, 5000). For a public HTTPS site:
-  //   500 connections × (1000ms / 200ms RTT) ≈ 2,500 RPS
-  //   5000 connections × (1000ms / 200ms RTT) ≈ 25,000 RPS (if server keeps up)
+  // The pool ceiling bounds outstanding HTTP attempts on this worker.
   const bpPoolSize = Math.min(targetVUs, 5000)
   const bpHttpsAgent = new https.Agent({
     maxSockets: bpPoolSize,
@@ -495,8 +543,10 @@ async function runBreakpointTest() {
   https.globalAgent = bpHttpsAgent
   http.globalAgent = bpHttpAgent
 
-  const startTime = Date.now()
+  const startTime = clock()
+  burstStartedAt = startTime
   const burstEndTime = startTime + burstDurationMs
+  burstEndsAt = stopped ? startTime : burstEndTime
   let inFlight = 0
   let recentWindow = []
 
@@ -510,9 +560,9 @@ async function runBreakpointTest() {
   // Micro-ramp timers
   let rampTimer = null
   if (rampStrategy === 'ramp_100ms') {
-    const rampStart = Date.now()
+    const rampStart = clock()
     rampTimer = setInterval(() => {
-      const progress = Math.min(1, (Date.now() - rampStart) / 100)
+      const progress = Math.min(1, (clock() - rampStart) / 100)
       currentConcurrency = Math.max(1, Math.floor(targetVUs * progress))
       if (progress >= 1) {
         clearInterval(rampTimer)
@@ -520,9 +570,9 @@ async function runBreakpointTest() {
       }
     }, 10)
   } else if (rampStrategy === 'ramp_1s') {
-    const rampStart = Date.now()
+    const rampStart = clock()
     rampTimer = setInterval(() => {
-      const progress = Math.min(1, (Date.now() - rampStart) / 1000)
+      const progress = Math.min(1, (clock() - rampStart) / 1000)
       currentConcurrency = Math.max(1, Math.floor(targetVUs * progress))
       if (progress >= 1) {
         clearInterval(rampTimer)
@@ -535,7 +585,7 @@ async function runBreakpointTest() {
   const abortMonitor = setInterval(() => {
     if (stopped) return
 
-    const now = Date.now()
+    const now = clock()
     recentWindow = recentWindow.filter(r => now - r.ts <= 1500)
     if (recentWindow.length >= 10) {
       const failed = recentWindow.filter(r => r.statusCode === 0 || r.statusCode >= 400).length
@@ -564,12 +614,13 @@ async function runBreakpointTest() {
 
       if (tripped) {
         stopped = true
+        endBurst(now)
         aborted = true
         abortReason = reason
         breakingPointMarker = {
           timestamp: now,
           rps: Math.round(currentRps),
-          concurrency: currentConcurrency,
+          concurrency: outstanding,
           reason,
           errorRate,
           p99,
@@ -581,20 +632,12 @@ async function runBreakpointTest() {
     }
   }, 250)
 
-  // ── True fire-and-forget concurrency dispatcher ──────────────────────────────
-  // Instead of N sequential slots each awaiting one request at a time,
-  // we fire requests as fast as the event loop allows and track in-flight count.
-  // This is the only way to approach the configured RPS from a single process.
-  //
-  // Hard cap: Node.js is physically limited to ~5,000-15,000 concurrent outbound
-  // HTTPS connections before the OS/NIC becomes the bottleneck. We respect that
-  // by capping in-flight at min(targetVUs, bpPoolSize). The actual achieved RPS will
-  // be bounded by: min(targetRps, inFlight / avgLatencySeconds).
+  // Existing unpaced burst dispatcher. The configured RPS is a comparison target.
   const MAX_INFLIGHT = bpPoolSize
 
   async function fireLoop() {
-    while (!stopped && Date.now() < burstEndTime) {
-      if (paused) { await waitWhilePaused(); continue }
+    while (!stopped && clock() < burstEndTime) {
+      if (paused) { await sleep(50); continue }
 
       // Respect ramp strategy: if ramp is still climbing, cap in-flight to currentConcurrency
       if (inFlight >= Math.min(currentConcurrency, MAX_INFLIGHT)) {
@@ -605,20 +648,11 @@ async function runBreakpointTest() {
 
       totalSent++
       inFlight++
-      if (inFlight > peakInFlight) peakInFlight = inFlight  // track real peak
+      const attemptId = attemptPrefix + '-' + (++scheduled)
 
       // Fire request without awaiting — true non-blocking dispatch
-      runSingleRequest().then((res) => {
+      runSingleRequest(attemptId).then((res) => {
         inFlight--
-        pendingResults.push(res)
-        pendingLogs.push({
-          ts: res.timestamp,
-          s: res.statusCode,
-          l: Math.round(res.responseTime),
-          e: res.error || null,
-          sz: res.responseSize,
-          bs: res.bodySnippet || null,
-        })
         recentWindow.push({
           ts: res.timestamp,
           statusCode: res.statusCode,
@@ -645,12 +679,10 @@ async function runBreakpointTest() {
   clearInterval(abortMonitor)
   if (rampTimer) clearInterval(rampTimer)
 
-  // Graceful drain — wait until all in-flight requests complete (or request timeout expires).
-  // CRITICAL: With an external site like Cloudflare that holds connections for 7-10s before
-  // RST-ing them, we MUST wait at least that long or fired requests are silently discarded.
+  // Stop observing at the drain cutoff and report outstanding starts as unresolved.
   const drainMs = Math.max(15000, config.timeout || 30000)
-  const drainDeadline = Date.now() + drainMs
-  while (inFlight > 0 && Date.now() < drainDeadline) {
+  const drainDeadline = clock() + drainMs
+  while (inFlight > 0 && clock() < drainDeadline) {
     await sleep(100)
   }
 
@@ -665,6 +697,7 @@ async function runBreakpointTest() {
 
 ;(async () => {
   initGlobalRateLimit()
+  const heartbeat = setInterval(() => maybeSendMetrics(), 400)
   try {
     switch (config.testType) {
       case 'load': await runLoadTest(); break
@@ -673,10 +706,16 @@ async function runBreakpointTest() {
       case 'endurance': await runEnduranceTest(); break
       case 'rate-limit': await runRateLimitTest(); break
       case 'breakpoint': await runBreakpointTest(); break
-      default: await runLoadTest()
+      default: throw new Error('Unsupported worker test type: ' + config.testType)
     }
+    finalizedAt = clock()
+    maybeSendMetrics(true)
     parentPort.postMessage({ type: 'done' })
   } catch (err) {
+    maybeSendMetrics(true)
     parentPort.postMessage({ type: 'done', error: err.message })
+  } finally {
+    clearInterval(heartbeat)
+    parentPort.close()
   }
 })()

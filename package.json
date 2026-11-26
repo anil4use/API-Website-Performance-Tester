@@ -6,6 +6,7 @@
     "dev": "next dev -p 4004",
     "build": "next build",
     "start": "next start",
+    "test:gate0": "node --test tests/gate0.cjs",
     "lint": "next lint"
   },
   "dependencies": {

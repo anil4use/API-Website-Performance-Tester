@@ -88,7 +88,7 @@ export default function LoadSection({
             <NumInput label="Duration" value={load.duration ?? 0} onChange={v => onLoad({ ...load, duration: v || undefined })} min={0} max={86400} unit="sec" hint="0 = use total requests only" />
             <NumInput label="Ramp-up Time" value={load.rampUpTime ?? 0} onChange={v => onLoad({ ...load, rampUpTime: v || undefined })} min={0} max={3600} unit="sec" />
             <NumInput label="Ramp-down Time" value={load.rampDownTime ?? 0} onChange={v => onLoad({ ...load, rampDownTime: v || undefined })} min={0} max={3600} unit="sec" />
-            <NumInput label="Target RPS" value={load.requestsPerSecond ?? 0} onChange={v => onLoad({ ...load, requestsPerSecond: v || undefined })} min={0} max={100000} hint="0 = unlimited" />
+            <NumInput label="Rate ceiling (starts/s)" value={load.requestsPerSecond ?? 0} onChange={v => onLoad({ ...load, requestsPerSecond: v || undefined })} min={0} max={100000} hint="0 = unlimited" />
           </div>
 
           {/* Quick presets */}

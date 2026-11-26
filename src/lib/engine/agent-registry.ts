@@ -26,7 +26,7 @@ export class AgentRegistry {
   private port: number = 4005
   private metricsListeners = new Map<string, MetricsListener>()
   private doneListeners = new Map<string, DoneListener>()
-  private calibratedRps: number = 3000 // conservative default for external HTTPS targets; calibrate for accurate value
+  private calibratedRps: number | null = null
 
   constructor(port: number = 4005) {
     this.port = port
@@ -55,12 +55,12 @@ export class AgentRegistry {
     return this.clusterToken
   }
 
-  public getCalibratedRps(): number {
+  public getCalibratedRps(): number | null {
     return this.calibratedRps
   }
 
   public setCalibratedRps(rps: number) {
-    this.calibratedRps = Math.max(1000, Math.round(rps))
+    this.calibratedRps = Number.isFinite(rps) && rps >= 0 ? rps : null
   }
 
   private initServer(): void {
@@ -209,14 +209,13 @@ export class AgentRegistry {
 
   public getClusterStatus(): ClusterStatus {
     const agents = this.getConnectedAgents()
-    const clusterRps = (1 + agents.length) * this.calibratedRps
 
     return {
       token: this.clusterToken,
       totalAgents: agents.length,
       connectedAgents: agents,
-      singleNodeEstimatedRps: this.calibratedRps,
-      totalClusterEstimatedRps: clusterRps,
+      singleNodeEstimatedRps: null,
+      totalClusterEstimatedRps: null,
     }
   }
 

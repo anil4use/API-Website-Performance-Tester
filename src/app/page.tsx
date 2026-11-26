@@ -182,9 +182,6 @@ export default function Home() {
 
   function estimatedRequests(): number {
     if (testType === 'load') return load.totalRequests ?? 0
-    if (testType === 'stress') return stress.levels.reduce((a, b) => a + b, 0) * stress.levelDuration
-    if (testType === 'spike') return spike.normalUsers * spike.normalDuration + spike.spikeUsers * spike.spikeDuration + spike.normalUsers * spike.recoveryDuration
-    if (testType === 'endurance') return endurance.concurrency * endurance.duration
     if (testType === 'rate-limit') return rateLimit.totalRequests
     if (testType === 'breakpoint') return breakpoint.targetRequestsPerSecond * breakpoint.burstDurationSeconds
     return 0
@@ -297,7 +294,7 @@ export default function Home() {
         } else if (msg.type === 'report') {
           setReport(msg.data)
           setPhase('complete')
-          setStatus('completed')
+          setStatus(msg.data.status ?? 'completed')
           if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current)
           es.close()
         } else if (msg.type === 'error') {
@@ -309,27 +306,13 @@ export default function Home() {
       } catch { /* parse error ignored */ }
     }
 
-    es.onerror = () => {
-      setTimeout(async () => {
-        if (!report) {
-          try {
-            const res = await fetch(`/api/tests/${testId}/report`)
-            if (res.ok) { setReport(await res.json()); setPhase('complete') }
-          } catch { /* ignore */ }
-        }
-        setStatus(prev => prev === 'running' ? 'completed' : prev)
-        if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current)
-      }, 800)
-      es.close()
-    }
+    // EventSource reconnects after a transient disconnect. Only a report ends the run.
   }
 
   async function stopTest() {
     if (!testId) return
     await fetch(`/api/tests/${testId}/stop`, { method: 'POST' })
     setStatus('stopping')
-    eventSourceRef.current?.close()
-    if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current)
   }
 
   async function pauseTest() {
@@ -652,7 +635,7 @@ export default function Home() {
                   {metrics.timeSeries.length >= 3 && (
                     <div className="bg-[#0d1b2e] border border-[#1a3352] rounded-xl p-4 shrink-0">
                       <h2 className="text-[10px] font-semibold uppercase tracking-widest text-slate-500 mb-3">Real-time Charts</h2>
-                      <MetricCharts timeSeries={metrics.timeSeries} />
+                      <MetricCharts timeSeries={metrics.timeSeries} windows={metrics.accounting?.windows} />
                     </div>
                   )}
                 </>
@@ -696,7 +679,7 @@ export default function Home() {
             <LiveMetrics metrics={metrics} status={status} elapsed={elapsed} />
             {metrics.timeSeries.length >= 2 && (
               <div className="mt-5">
-                <MetricCharts timeSeries={metrics.timeSeries} />
+                <MetricCharts timeSeries={metrics.timeSeries} windows={metrics.accounting?.windows} />
               </div>
             )}
           </div>

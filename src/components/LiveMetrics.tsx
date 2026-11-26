@@ -51,12 +51,12 @@ export default function LiveMetrics({ metrics, status, elapsed }: Props) {
           <div className="flex items-center gap-2.5">
             <Flame size={16} className="text-rose-400 shrink-0" />
             <div>
-              <span className="font-bold uppercase tracking-wider text-rose-400">Breaking Point Reached:</span>
+              <span className="font-bold uppercase tracking-wider text-rose-400">Abort threshold reached</span>
               <span className="ml-1 text-rose-200">{metrics.breakingPoint.reason}</span>
             </div>
           </div>
           <div className="font-mono text-right text-rose-300 font-bold shrink-0">
-            {fmtNumber(metrics.breakingPoint.rps)} RPS @ {fmtNumber(metrics.breakingPoint.concurrency)} VUs
+            {fmtNumber(metrics.breakingPoint.concurrency)} in flight
           </div>
         </div>
       )}
@@ -99,7 +99,7 @@ export default function LiveMetrics({ metrics, status, elapsed }: Props) {
 
       {/* Primary metrics grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
-        <MetricCard label="Total Requests" value={fmtNumber(metrics.totalRequests)} large />
+        <MetricCard label="Recorded outcomes" value={fmtNumber(metrics.totalRequests)} large />
         <MetricCard
           label="Successful"
           value={fmtNumber(metrics.successfulRequests)}
@@ -112,8 +112,19 @@ export default function LiveMetrics({ metrics, status, elapsed }: Props) {
           color={metrics.failedRequests > 0 ? 'text-red-400' : 'text-slate-400'}
           sub={`${metrics.errorRate.toFixed(1)}%`}
         />
-        <MetricCard label="Req/sec" value={fmtRps(metrics.requestsPerSecond)} color="text-blue-400" />
-        <MetricCard label="Concurrency" value={metrics.currentConcurrency} color="text-purple-400" />
+        <MetricCard label="Outcomes/s over whole run" value={fmtRps(metrics.requestsPerSecond)} color="text-blue-400" />
+        <MetricCard label="Configured concurrency" value={metrics.currentConcurrency} color="text-purple-400" />
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <MetricCard label="Scheduled" value={metrics.accounting?.scheduled ?? 'unknown'} />
+        <MetricCard label="Started" value={metrics.accounting?.started ?? 'unknown'} />
+        <MetricCard label="In flight" value={metrics.accounting?.inFlight ?? 'unknown'} />
+        <MetricCard label="Peak in flight" value={metrics.accounting?.peakInFlight ?? 'unknown'} />
+        <MetricCard label="HTTP responses" value={metrics.status2xx + metrics.status3xx + metrics.status4xx + metrics.status5xx} />
+        <MetricCard label="Transport failures" value={metrics.timeouts + metrics.connectionFailures} />
+        <MetricCard label="Drain completions" value={metrics.accounting?.drainCompletions ?? 'unknown'} />
+        <MetricCard label="Origin receipts" value="unknown" />
       </div>
 
       {/* Latency grid */}

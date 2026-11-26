@@ -2,8 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import {
-  Flame, Server, AlertTriangle, ShieldAlert, Cpu, Zap, Copy, Check,
-  RefreshCw, Play, Info, ArrowUpRight, CheckCircle2, ChevronDown, ChevronUp, Terminal
+  Flame, Server, ShieldAlert, Copy, Check, CheckCircle2, ChevronDown, ChevronUp
 } from 'lucide-react'
 import type { BreakpointConfig, BreakpointRampStrategy, ClusterStatus } from '@/lib/types'
 import { fmtNumber, cn } from '@/lib/utils'
@@ -84,16 +83,15 @@ interface Props {
 
 export default function BreakpointSection({ config, targetUrl, allowLocal, onChange }: Props) {
   const [cluster, setCluster] = useState<ClusterStatus | null>(null)
-  const [loadingCluster, setLoadingCluster] = useState(false)
   const [isCalibrating, setIsCalibrating] = useState(false)
   const [calibrationMsg, setCalibrationMsg] = useState<string | null>(null)
+  const [calibrationTarget, setCalibrationTarget] = useState('')
   const [tokenCopied, setTokenCopied] = useState(false)
   const [cmdCopied, setCmdCopied] = useState(false)
   const [showAgents, setShowAgents] = useState(false)
 
   // Fetch cluster status
   async function fetchCluster() {
-    setLoadingCluster(true)
     try {
       const res = await fetch('/api/agents')
       if (res.ok) {
@@ -101,7 +99,6 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
         setCluster(data)
       }
     } catch { /* ignore */ }
-    setLoadingCluster(false)
   }
 
   useEffect(() => {
@@ -116,6 +113,7 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
       setCalibrationMsg('Enter a target URL above first to calibrate.')
       return
     }
+    setCalibrationTarget(targetUrl)
     setIsCalibrating(true)
     setCalibrationMsg(null)
     try {
@@ -126,7 +124,7 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
       })
       const data = await res.json()
       if (res.ok) {
-        setCalibrationMsg(`Measured single-node limit: ${data.measuredRps.toLocaleString()} RPS (${data.totalRequests.toLocaleString()} requests in ${data.durationMs}ms)`)
+        setCalibrationMsg(`Local HEAD sample for ${data.target} at ${new Date(data.startedAt).toISOString()} · ${data.successes} successful, ${data.httpFailures} HTTP failures, ${data.transportFailures} transport failures over ${data.durationMs} ms including drain · ${data.measuredRps.toLocaleString()} successful responses/s.`)
         fetchCluster()
       } else {
         setCalibrationMsg(`Calibration failed: ${data.error}`)
@@ -138,29 +136,7 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
     }
   }
 
-  // Pre-flight calculations
-  const singleNodeCapacity = cluster?.singleNodeEstimatedRps || 3000
-  const activeAgentsCount = cluster?.connectedAgents?.filter(a => a.status === 'idle').length || 0
-  const totalNodesAvailable = 1 + activeAgentsCount
-  const requestedNodes = Math.max(1, config.distributedNodes || 1)
-  const actualNodesToUse = Math.min(requestedNodes, totalNodesAvailable)
-  const clusterMaxRps = actualNodesToUse * singleNodeCapacity
-  const isOverCapacity = config.targetRequestsPerSecond > clusterMaxRps
-
-  // Detect whether target is local, LAN, or external HTTPS — affects realistic achievable RPS
-  function categorizeTarget(url: string): 'local' | 'lan' | 'external' {
-    try {
-      const u = new URL(url)
-      const h = u.hostname
-      if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return 'local'
-      if (/^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(h)) return 'lan'
-      return 'external'
-    } catch { return 'external' }
-  }
-  const targetCategory = categorizeTarget(targetUrl || '')
-  const categoryMaxRps = targetCategory === 'local' ? 30000 : targetCategory === 'lan' ? 8000 : 3000
-  const singleMachineRealistic = categoryMaxRps
-  const configuredFarExceedsActual = config.targetRequestsPerSecond > singleMachineRealistic * actualNodesToUse * 3
+  const totalNodesAvailable = 1 + (cluster?.connectedAgents.filter(a => a.status === 'idle').length ?? 0)
 
   function applyPreset(p: BreakpointPreset) {
     onChange({
@@ -169,13 +145,6 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
       targetRequestsPerSecond: p.targetRps,
       burstDurationSeconds: p.duration,
       rampStrategy: p.ramp,
-    })
-  }
-
-  function capAtAchievable() {
-    onChange({
-      ...config,
-      targetRequestsPerSecond: clusterMaxRps,
     })
   }
 
@@ -213,14 +182,13 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
           onClick={() => setShowAgents(!showAgents)}
           className={cn(
             'flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs transition-all',
-            activeAgentsCount > 0
+            totalNodesAvailable > 1
               ? 'border-emerald-600/50 bg-emerald-950/30 text-emerald-400'
               : 'border-[#1a3352] text-slate-400 hover:border-blue-500 hover:text-blue-300'
           )}
         >
           <Server size={13} />
           <span>Cluster: {totalNodesAvailable} Node{totalNodesAvailable > 1 ? 's' : ''}</span>
-          <span className="text-[10px] font-mono opacity-80">({fmtNumber(clusterMaxRps)} RPS)</span>
           {showAgents ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
         </button>
       </div>
@@ -228,7 +196,7 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
       {/* ── Scenario Presets ──────────────────────────────────────────────── */}
       <div>
         <label className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2.5 block">
-          Realistic Scenario Presets (One-Click)
+          Requested burst presets
         </label>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
           {BREAKPOINT_PRESETS.map((p) => {
@@ -270,115 +238,16 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
         </div>
       </div>
 
-      {/* ── Pre-flight Capacity & Honesty Checker ──────────────────────────── */}
-      <div className={cn(
-        'rounded-xl p-4 border transition-all space-y-3',
-        isOverCapacity
-          ? 'bg-amber-950/20 border-amber-800/40 text-amber-200'
-          : 'bg-blue-950/20 border-blue-900/30 text-slate-300'
-      )}>
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <Cpu size={18} className={isOverCapacity ? 'text-amber-400 mt-0.5' : 'text-blue-400 mt-0.5'} />
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold tracking-wide uppercase">
-                  Pre-flight Capacity Check
-                </span>
-                <span className={cn(
-                  'text-[10px] px-2 py-0.5 rounded font-mono',
-                  isOverCapacity ? 'bg-amber-900/40 text-amber-300 border border-amber-800/50' : 'bg-emerald-900/40 text-emerald-300 border border-emerald-800/50'
-                )}>
-                  {isOverCapacity ? 'POTENTIAL BOTTLENECK' : 'ACHIEVABLE'}
-                </span>
-              </div>
-              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                Single-node capacity baseline: <strong className="text-slate-200">{fmtNumber(singleNodeCapacity)} RPS</strong>.
-                Cluster with {actualNodesToUse} active node{actualNodesToUse > 1 ? 's' : ''} can deliver up to{' '}
-                <strong className="text-slate-200">{fmtNumber(clusterMaxRps)} RPS</strong>.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={runCalibration}
-              disabled={isCalibrating || !targetUrl}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-[#162744] hover:bg-[#1f375f] disabled:opacity-50 border border-[#1a3352] text-slate-200 rounded-lg transition-colors font-medium"
-            >
-              {isCalibrating ? <RefreshCw size={12} className="animate-spin text-blue-400" /> : <Zap size={12} className="text-yellow-400" />}
-              {isCalibrating ? 'Calibrating (2s)…' : 'Calibrate Machine'}
-            </button>
-          </div>
-        </div>
-
-        {calibrationMsg && (
-          <div className="text-xs bg-[#091322] border border-[#1a3352] rounded-lg px-3 py-2 font-mono text-cyan-300">
-            {calibrationMsg}
-          </div>
-        )}
-
-        {isOverCapacity && (
-          <div className="flex items-center justify-between pt-2 border-t border-amber-800/30 gap-3">
-            <p className="text-xs text-amber-300/90 leading-tight">
-              ⚠️ Target of <strong>{fmtNumber(config.targetRequestsPerSecond)} RPS</strong> exceeds current cluster capacity ({fmtNumber(clusterMaxRps)} RPS).
-              A single local machine cannot deliver this load alone due to OS socket/NIC limits.
-            </p>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={capAtAchievable}
-                className="px-3 py-1 bg-amber-600 hover:bg-amber-500 text-black text-xs font-semibold rounded-lg transition-colors"
-              >
-                Cap at {fmtNumber(clusterMaxRps)} RPS
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Reality Check Banner — shown when configured RPS is far beyond physical limits */}
-        {configuredFarExceedsActual && (
-          <div className="mt-3 pt-3 border-t border-red-800/30">
-            <div className="flex items-start gap-3 rounded-xl bg-red-950/30 border border-red-800/40 p-3">
-              <AlertTriangle size={16} className="text-red-400 mt-0.5 shrink-0" />
-              <div className="text-xs space-y-1.5">
-                <p className="font-semibold text-red-300">Why you&apos;re seeing 2k–4k RPS instead of {fmtNumber(config.targetRequestsPerSecond)}</p>
-                <p className="text-slate-400 leading-relaxed">
-                  This is <strong className="text-slate-200">not a bug</strong> — it&apos;s <strong className="text-slate-200">physics</strong>.
-                  A single Node.js process hitting an{' '}
-                  <strong className="text-slate-200">
-                    {targetCategory === 'external' ? 'external HTTPS website' : targetCategory === 'lan' ? 'LAN server' : 'local server'}
-                  </strong>
-                  {' '}is capped at roughly{' '}
-                  <strong className="text-rose-300">{fmtNumber(singleMachineRealistic)} RPS</strong>
-                  {' '}by:
-                </p>
-                <ul className="text-slate-500 space-y-0.5 pl-3">
-                  {targetCategory === 'external' && (
-                    <>
-                      <li>• <strong className="text-slate-400">Network RTT</strong>: 50–300ms round-trip to the server limits each connection to 3–20 req/s</li>
-                      <li>• <strong className="text-slate-400">CDN / WAF throttling</strong>: cars24.com uses Cloudflare which auto-rate-limits single-IP floods</li>
-                      <li>• <strong className="text-slate-400">TLS handshake overhead</strong>: each new HTTPS connection adds 50–150ms</li>
-                    </>
-                  )}
-                  <li>• <strong className="text-slate-400">OS socket limits</strong>: Windows/Linux cap a single process at ~10k–50k simultaneous sockets</li>
-                  <li>• <strong className="text-slate-400">Node.js event loop</strong>: a single thread can dispatch ~50k–100k I/O ops/s, not millions</li>
-                </ul>
-                <p className="text-slate-400 leading-relaxed">
-                  To truly reach <strong className="text-slate-200">{fmtNumber(config.targetRequestsPerSecond)} RPS</strong>, you need{' '}
-                  <strong className="text-rose-300">
-                    {Math.ceil(config.targetRequestsPerSecond / singleMachineRealistic)} machines
-                  </strong>{' '}
-                  running remote agent workers. Connect them via the Cluster panel above, then set Distributed Nodes accordingly.
-                </p>
-                <p className="text-emerald-400/80 text-[10px] font-mono">
-                  💡 Tip: Click &quot;Calibrate Machine&quot; to measure your actual throughput for this specific target URL.
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+      <section className="rounded-xl border border-[#1a3352] p-4 space-y-2 text-xs text-slate-300">
+        <h3 className="font-semibold">Preflight measurement</h3>
+        <p>The requested rate is a comparison target. This burst runs without rate pacing.
+          Capacity for the requested workload is unknown.</p>
+        <button type="button" onClick={runCalibration} disabled={isCalibrating || !targetUrl}
+          className="rounded-lg border border-[#1a3352] px-3 py-2 disabled:opacity-50">
+          {isCalibrating ? 'Sampling…' : 'Measure local HEAD throughput'}
+        </button>
+        {calibrationMsg && calibrationTarget === targetUrl && <p>{calibrationMsg}</p>}
+      </section>
 
       {/* ── Remote Agents Control Drawer ───────────────────────────────────── */}
       {showAgents && (
@@ -453,7 +322,6 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
                     </div>
                     <div className="flex items-center gap-4 font-mono text-slate-400">
                       <span>Status: <strong className={ag.status === 'idle' ? 'text-emerald-400' : 'text-yellow-400'}>{ag.status.toUpperCase()}</strong></span>
-                      <span>Cap: {fmtNumber(ag.capacityRps)} RPS</span>
                       <span>Handled: {fmtNumber(ag.totalRequestsHandled)} reqs</span>
                     </div>
                   </div>
@@ -473,7 +341,7 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
         {/* Target Virtual Users */}
         <div className="space-y-1.5">
           <label className="text-xs text-slate-400 flex items-center justify-between">
-            <span>Target Virtual Users (VUs)</span>
+            <span>Requested concurrency</span>
             <span className="text-slate-500 font-mono text-[11px]">{fmtNumber(config.targetVirtualUsers)} users</span>
           </label>
           <input
@@ -486,16 +354,14 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
             className="w-full bg-[#111f35] border border-[#1a3352] rounded-lg px-3 py-2 text-sm font-mono text-slate-100 focus:border-rose-500"
           />
           <p className="text-[10px] text-slate-500">
-            Configured target. Actual concurrent connections capped at{' '}
-            <strong className="text-slate-400">{fmtNumber(Math.min(config.targetVirtualUsers, 5000))} (pool limit)</strong>{' '}
-            — the achieved VUs in results will reflect this real number.
+            Local worker ceiling of {fmtNumber(Math.min(config.targetVirtualUsers, 5000))} in-flight HTTP attempts.
           </p>
         </div>
 
         {/* Target Requests Per Second */}
         <div className="space-y-1.5">
           <label className="text-xs text-slate-400 flex items-center justify-between">
-            <span>Target Requests / Sec (RPS)</span>
+            <span>Requested starts / second</span>
             <span className="text-rose-400 font-mono text-[11px]">{fmtNumber(config.targetRequestsPerSecond)} req/s</span>
           </label>
           <input
@@ -507,7 +373,7 @@ export default function BreakpointSection({ config, targetUrl, allowLocal, onCha
             onChange={(e) => onChange({ ...config, targetRequestsPerSecond: Math.max(1, parseInt(e.target.value) || 1) })}
             className="w-full bg-[#111f35] border border-[#1a3352] rounded-lg px-3 py-2 text-sm font-mono text-slate-100 focus:border-rose-500"
           />
-          <p className="text-[10px] text-slate-500">Uncapped maximum burst rate requested across all nodes.</p>
+          <p className="text-[10px] text-slate-500">Comparison target for the unpaced burst.</p>
         </div>
 
         {/* Burst Duration */}

@@ -9,32 +9,10 @@ export interface AgentSlice {
   durationSeconds: number
 }
 
-export interface SplitResult {
-  achievable: boolean
-  configuredRps: number
-  configuredVUs: number
-  clusterCapacityRps: number
-  singleNodeEstimatedRps: number
-  recommendedRpsCap: number
-  nodesUsed: number
-  slices: AgentSlice[]
-  warning?: string
-}
-
-// Single node default baseline capacity estimate (can be refined via 2s calibration burst).
-// Real-world limits against an EXTERNAL HTTPS website from a single machine:
-//   - Local/loopback HTTP APIs:    10,000–50,000 RPS  (no network RTT, no TLS)
-//   - Internal LAN HTTPS API:       2,000–10,000 RPS  (LAN RTT ~0.5ms, TLS)
-//   - Public internet HTTPS site:     500–4,000 RPS   (RTT 20-200ms, TLS, CDN throttle)
-// Reaching 50k+ RPS requires distributed load across multiple machines.
-// Use the "Calibrate Machine" button to measure actual throughput for a specific target.
-export const DEFAULT_SINGLE_NODE_CAPACITY_RPS = 3000
-
 export function evaluateAndSplitLoad(
   config: BreakpointConfig,
-  connectedAgents: RemoteAgent[] = [],
-  singleNodeCapacity: number = DEFAULT_SINGLE_NODE_CAPACITY_RPS
-): SplitResult {
+  connectedAgents: RemoteAgent[] = []
+) {
   const { targetVirtualUsers, targetRequestsPerSecond, burstDurationSeconds, distributedNodes } = config
 
   // Available nodes: local worker + idle remote agents
@@ -43,18 +21,6 @@ export function evaluateAndSplitLoad(
   const totalAvailableNodes = 1 + activeRemoteAgents.length
   // How many nodes we are going to assign: min(distributedNodes, totalAvailableNodes)
   const nodesToUse = Math.max(1, Math.min(distributedNodes, totalAvailableNodes))
-
-  // Estimate total cluster capacity
-  const clusterCapacityRps = nodesToUse * singleNodeCapacity
-  const achievable = targetRequestsPerSecond <= clusterCapacityRps
-
-  const recommendedRpsCap = Math.min(targetRequestsPerSecond, clusterCapacityRps)
-
-  let warning: string | undefined
-  if (!achievable) {
-    const requiredNodes = Math.ceil(targetRequestsPerSecond / singleNodeCapacity)
-    warning = `Configured target of ${targetRequestsPerSecond.toLocaleString()} RPS exceeds cluster capacity (${clusterCapacityRps.toLocaleString()} RPS across ${nodesToUse} node${nodesToUse > 1 ? 's' : ''}). Estimated maximum achievable is ${clusterCapacityRps.toLocaleString()} RPS. Connect ${requiredNodes - nodesToUse} more remote agent${(requiredNodes - nodesToUse) > 1 ? 's' : ''} or cap RPS.`
-  }
 
   // Calculate slices:
   // If nodesToUse === 1, 100% goes to local node
@@ -88,14 +54,6 @@ export function evaluateAndSplitLoad(
   }
 
   return {
-    achievable,
-    configuredRps: targetRequestsPerSecond,
-    configuredVUs: targetVirtualUsers,
-    clusterCapacityRps,
-    singleNodeEstimatedRps: singleNodeCapacity,
-    recommendedRpsCap,
-    nodesUsed: slices.length,
     slices,
-    warning,
   }
 }
