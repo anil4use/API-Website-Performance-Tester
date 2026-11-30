@@ -1,8 +1,9 @@
 import { randomUUID } from 'crypto'
+import { guardedLookup } from './guarded-lookup.cjs'
 import http from 'http'
 import https from 'https'
 
-export async function measureHeadResponses(target: URL, durationMs = 2000, concurrency = 200, timeoutMs = 2000) {
+export async function measureHeadResponses(target: URL, durationMs = 2000, concurrency = 200, timeoutMs = 2000, allowLocal = true) {
   const transport = target.protocol === 'https:' ? https : http
   const agent = new transport.Agent({ maxSockets: concurrency, keepAlive: true })
   const startedAt = Date.now()
@@ -15,7 +16,7 @@ export async function measureHeadResponses(target: URL, durationMs = 2000, concu
 
   function ping(): Promise<number> {
     return new Promise(resolve => {
-      const request = transport.request(target, { method: 'HEAD', agent, timeout: timeoutMs, headers: { 'x-perf-attempt-id': runId + '-' + started } }, response => {
+      const request = transport.request(target, { method: 'HEAD', agent, lookup: guardedLookup(allowLocal), timeout: timeoutMs, headers: { 'x-perf-attempt-id': runId + '-' + started } }, response => {
         response.once('end', () => resolve(response.statusCode ?? 0))
         response.once('error', () => resolve(0))
         response.resume()

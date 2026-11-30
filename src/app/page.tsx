@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 import { Play, Square, Pause, ChevronDown, ChevronUp, Loader2, Link2, Trash2, RefreshCw } from 'lucide-react'
 
+import { publicRequest, publicUrl } from '@/lib/portable'
 import TargetSection from '@/components/TargetSection'
 import RequestSection from '@/components/RequestSection'
 import TestTypeSection from '@/components/TestTypeSection'
@@ -132,6 +133,18 @@ export default function Home() {
   // ── Read state from URL on mount ────────────────────────────────────────────
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
+    const remembered = sessionStorage.getItem('classic-run')
+    if (remembered) {
+      void fetch('/api/tests/' + encodeURIComponent(remembered)).then(res=>res.json()).then(({run})=>{
+        if (!run) { sessionStorage.removeItem('classic-run'); return }
+        setTestId(run.id); setTestType(run.config.type); setUrl(run.config.target)
+        setPhase('running'); setStatus(run.status)
+        startTimeRef.current = run.startedAt
+        if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current)
+        elapsedTimerRef.current = setInterval(()=>setElapsed(Date.now()-run.startedAt),200)
+        connectStream(run.id)
+      }).catch(()=>setError('Could not reconnect to the local run.'))
+    }
     const cfg = params.get('cfg')
     if (!cfg) return
     const s = decodeState(cfg)
@@ -154,7 +167,7 @@ export default function Home() {
   useEffect(() => {
     if (urlSyncTimer.current) clearTimeout(urlSyncTimer.current)
     urlSyncTimer.current = setTimeout(() => {
-      const encoded = encodeState({ v: 1, url, name, testType, request, load, stress, spike, endurance, rateLimit, breakpoint, bypass, allowLocal })
+      const encoded = encodeState({ v: 1, url:publicUrl(url), name, testType, request:publicRequest(request), load, stress, spike, endurance, rateLimit, breakpoint, allowLocal })
       if (encoded) window.history.replaceState(null, '', `?cfg=${encoded}`)
     }, 600)
     return () => { if (urlSyncTimer.current) clearTimeout(urlSyncTimer.current) }
@@ -177,6 +190,7 @@ export default function Home() {
       breakpoint: testType === 'breakpoint' ? breakpoint : undefined,
       bypass: (bypass.rotateIp || bypass.rotateUserAgent || bypass.bypassHeader || bypass.retryOn429 || bypass.requestDelay > 0 || bypass.maxRps > 0) ? bypass : undefined,
       authorizedByUser: true,
+      allowLocal,
     }
   }
 
@@ -267,6 +281,12 @@ export default function Home() {
       return
     }
 
+    sessionStorage.setItem('classic-run',testId)
+    connectStream(testId)
+  }
+
+  function connectStream(testId: string) {
+    eventSourceRef.current?.close()
     // SSE stream for real-time metrics
     const es = new EventSource(`/api/tests/${testId}/stream`)
     eventSourceRef.current = es
@@ -334,6 +354,7 @@ export default function Home() {
   }
 
   function reset() {
+    sessionStorage.removeItem('classic-run')
     eventSourceRef.current?.close()
     if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current)
     setPhase('config')
@@ -350,6 +371,7 @@ export default function Home() {
 
   // Keep config, reset results only — for Retest
   function retest() {
+    sessionStorage.removeItem('classic-run')
     eventSourceRef.current?.close()
     if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current)
     setPhase('config')
@@ -366,6 +388,7 @@ export default function Home() {
 
   // Reset config + results + clear URL params
   function clearAll() {
+    sessionStorage.removeItem('classic-run')
     eventSourceRef.current?.close()
     if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current)
     setUrl('')
@@ -430,6 +453,7 @@ export default function Home() {
           </div>
 
           <div className="flex items-center gap-3">
+            <a href="/workloads" className="rounded-lg border border-blue-800 px-3 py-2 text-sm text-blue-300">Workload studio</a>
             {isRunning && (
               <div className="flex items-center gap-1.5">
                 <span className="live-dot w-2 h-2 rounded-full bg-emerald-400 inline-block" />

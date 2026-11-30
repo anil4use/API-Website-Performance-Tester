@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import { publicReport } from '@/lib/portable'
 import { getOrchestrator } from '@/lib/engine/orchestrator'
 
 export const dynamic = 'force-dynamic'
@@ -6,7 +7,8 @@ export const dynamic = 'force-dynamic'
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const { id } = params
   const orch = getOrchestrator()
-  let logOffset = 0
+  let logOffset = Number(_req.headers.get('last-event-id')) || 0
+  let interval: ReturnType<typeof setInterval>
 
   const stream = new ReadableStream({
     start(controller) {
@@ -14,11 +16,11 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
 
       function send(data: unknown) {
         try {
-          controller.enqueue(enc.encode(`data: ${JSON.stringify(data)}\n\n`))
+          controller.enqueue(enc.encode(`id: ${logOffset}\ndata: ${JSON.stringify(data)}\n\n`))
         } catch { /* client disconnected */ }
       }
 
-      const interval = setInterval(() => {
+      interval = setInterval(() => {
         const status = orch.getStatus(id)
 
         if (!status) {
@@ -40,7 +42,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
 
         if (['completed', 'stopped', 'failed'].includes(status)) {
           const report = orch.getReport(id)
-          if (report) send({ type: 'report', data: report })
+          if (report) send({ type: 'report', data: publicReport(report) })
           clearInterval(interval)
           setTimeout(() => {
             try { controller.close() } catch { /* already closed */ }
@@ -48,8 +50,8 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
         }
       }, 300)
 
-      return () => clearInterval(interval)
     },
+    cancel() { clearInterval(interval) },
   })
 
   return new Response(stream, {

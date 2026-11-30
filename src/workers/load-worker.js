@@ -7,6 +7,7 @@ const { URL } = require('url')
 http.globalAgent = new http.Agent({ maxSockets: Infinity, keepAlive: false })
 https.globalAgent = new https.Agent({ maxSockets: Infinity, keepAlive: false })
 
+const { guardedLookup } = require('../lib/guarded-lookup.cjs')
 const config = workerData
 const attemptPrefix = require('crypto').randomUUID()
 const clock = () => performance.timeOrigin + performance.now()
@@ -216,7 +217,8 @@ async function runSingleRequest(attemptId) {
       const timeout = config.timeout || 30000
 
       const options = {
-        hostname: url.hostname,
+        hostname: url.hostname.replace(/^\[|\]$/g,''),
+        lookup: guardedLookup(config.allowLocal),
         port: url.port || (isHttps ? 443 : 80),
         path: url.pathname + url.search,
         method: config.method || 'GET',

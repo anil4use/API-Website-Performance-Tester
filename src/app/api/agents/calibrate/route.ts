@@ -11,7 +11,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Target URL is required for calibration' }, { status: 400 })
     }
 
-    const safety = checkUrlSafety(targetUrl, allowLocal ?? false)
+    const safety = checkUrlSafety(targetUrl, allowLocal === true)
     if (!safety.safe) {
       return NextResponse.json({ error: safety.reasons.join(' ') }, { status: 400 })
     }
@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid URL' }, { status: 400 })
     }
 
-    const sample = await measureHeadResponses(parsed)
+    const sample = await measureHeadResponses(parsed, undefined, undefined, undefined, allowLocal === true)
     return NextResponse.json(sample)
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 })

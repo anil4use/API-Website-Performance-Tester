@@ -6,6 +6,8 @@
     "dev": "next dev -p 4004",
     "build": "next build",
     "start": "next start",
+    "perf": "node scripts/perf.cjs",
+    "test:v2": "node --test tests/v2.cjs",
     "test:gate0": "node --test tests/gate0.cjs",
     "lint": "next lint"
   },
@@ -15,6 +17,7 @@
     "date-fns": "^3.6.0",
     "lucide-react": "^0.400.0",
     "next": "^14.2.5",
+    "playwright-core": "1.60.0",
     "react": "^18",
     "react-dom": "^18",
     "recharts": "^2.12.7",

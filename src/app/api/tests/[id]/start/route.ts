@@ -14,19 +14,16 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       return NextResponse.json({ error: 'Test config with target URL is required' }, { status: 400 })
     }
 
-    const safety = checkUrlSafety(config.target, config.request?.timeout !== undefined)
-    // For load tests we allow local if user has allowLocal in config
-    // The safety check was already done client-side with user confirmation
-    // But we still block truly dangerous targets
-    if (!safety.safe && !config.authorizedByUser) {
-      return NextResponse.json({ error: `Unsafe target: ${safety.reasons.join(' ')}` }, { status: 400 })
+    const safety = checkUrlSafety(config.target, config.allowLocal === true)
+    if (!safety.safe || !config.authorizedByUser) {
+      return NextResponse.json({ error: safety.safe ? 'Authorization required' : safety.reasons.join(' ') }, { status: 400 })
     }
 
     const orch = getOrchestrator()
 
     // Check if a test with this ID is already running
     const existing = orch.getStatus(params.id)
-    if (existing === 'running') {
+    if (existing && ['running','paused','stopping'].includes(existing)) {
       return NextResponse.json({ error: 'A test with this ID is already running' }, { status: 409 })
     }
 

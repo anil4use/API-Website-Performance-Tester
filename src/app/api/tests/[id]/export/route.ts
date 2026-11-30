@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { publicReport } from '@/lib/portable'
 import { getOrchestrator } from '@/lib/engine/orchestrator'
 import { generateCsv, generateHtml, reportForExport } from '@/lib/report-export'
 import type { TestReport, ExportFormat } from '@/lib/types'
@@ -11,7 +12,8 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     const format = (req.nextUrl.searchParams.get('format') ?? 'json') as ExportFormat
 
     const orch = getOrchestrator()
-    const report: TestReport | null = orch.getReport(id)
+    const raw = orch.getReport(id)
+    const report: TestReport | null = raw && publicReport(raw)
 
     if (!report) {
       return NextResponse.json({ error: 'Report not found' }, { status: 404 })

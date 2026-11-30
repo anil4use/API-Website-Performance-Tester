@@ -3,11 +3,13 @@ import https from 'https'
 import http from 'http'
 import { URL } from 'url'
 import type { SingleRequestResult, RequestConfig } from './types'
-import { buildRequestHeaders, buildQueryString } from './safety'
+import { guardedLookup } from './guarded-lookup.cjs'
+import { checkUrlSafety, buildRequestHeaders, buildQueryString } from './safety'
 
 export async function executeSingleRequest(
   rawUrl: string,
-  config: RequestConfig
+  config: RequestConfig,
+  allowLocal = true
 ): Promise<SingleRequestResult> {
   const finalUrl = buildQueryString(rawUrl, config.queryParams || {})
   const headers = buildRequestHeaders(
@@ -18,7 +20,7 @@ export async function executeSingleRequest(
     config.body
   )
 
-  return new Promise<SingleRequestResult>((resolve) => {
+  return new Promise<SingleRequestResult>((resolve, reject) => {
     let url: URL
     try {
       url = new URL(finalUrl)
@@ -44,8 +46,6 @@ export async function executeSingleRequest(
       return
     }
 
-    const isHttps = url.protocol === 'https:'
-    const lib = isHttps ? https : http
     const redirectUrls: string[] = []
     let redirectCount = 0
     const maxRedirects = config.followRedirects ? 10 : 0
@@ -57,12 +57,17 @@ export async function executeSingleRequest(
     let tTtfb = 0
 
     function makeRequest(currentUrl: URL): void {
+      const safety = checkUrlSafety(currentUrl.href, allowLocal)
+      if (!safety.safe) { reject(new Error(safety.reasons.join(' '))); return }
+      const isHttps = currentUrl.protocol === 'https:'
+      const lib = isHttps ? https : http
       const options: http.RequestOptions = {
-        hostname: currentUrl.hostname,
+        hostname: currentUrl.hostname.replace(/^\[|\]$/g,''),
+        lookup: guardedLookup(allowLocal),
         port: currentUrl.port || (isHttps ? 443 : 80),
         path: currentUrl.pathname + currentUrl.search,
         method: config.method,
-        headers: { ...headers, 'x-perf-attempt-id': randomUUID() },
+        headers: { ...(currentUrl.origin === url.origin ? headers : {}), 'x-perf-attempt-id': randomUUID() },
         timeout: config.timeout || 30000,
       }
 
@@ -141,7 +146,7 @@ export async function executeSingleRequest(
         })
       })
 
-      if (config.body && ['POST', 'PUT', 'PATCH'].includes(config.method)) {
+      if (currentUrl.origin === url.origin && config.body && ['POST', 'PUT', 'PATCH'].includes(config.method)) {
         req.write(config.body)
       }
       req.end()

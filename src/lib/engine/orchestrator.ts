@@ -31,6 +31,7 @@ interface ActiveTest {
   currentConcurrency: number
   stressLevel?: number
   lastMetricsSnapshot: AggregatedMetrics | null
+  logBase: number
   logBuffer: LogEntry[]
   breakingPoint?: any
   aborted?: boolean
@@ -80,6 +81,7 @@ class TestOrchestrator {
       currentConcurrency: initialConcurrency,
       lastMetricsSnapshot: null,
       logBuffer: [],
+      logBase: 0,
       distributed: false,
       agentMetrics: {},
     }
@@ -111,7 +113,7 @@ class TestOrchestrator {
           active.allResults.push(...batch.newResults)
           if (batch.logs?.length) {
             active.logBuffer.push(...batch.logs)
-            if (active.logBuffer.length > 10000) active.logBuffer.splice(0, active.logBuffer.length - 10000)
+            if (active.logBuffer.length > 10000) active.logBase += active.logBuffer.splice(0, active.logBuffer.length - 10000).length
           }
 
           const existing = active.agentMetrics[batch.agentId] || {
@@ -196,6 +198,7 @@ class TestOrchestrator {
       testId,
       testType: config.type,
       url: config.target,
+      allowLocal: config.allowLocal ?? true,
       method: config.request.method,
       headers: this.buildHeaders(config),
       body: config.request.body,
@@ -240,7 +243,7 @@ class TestOrchestrator {
         }
         if (logs?.length) {
           active.logBuffer.push(...logs)
-          if (active.logBuffer.length > 10000) active.logBuffer.splice(0, active.logBuffer.length - 10000)
+          if (active.logBuffer.length > 10000) active.logBase += active.logBuffer.splice(0, active.logBuffer.length - 10000).length
         }
 
         const metrics = this.computeMetrics(testId, active)
@@ -390,8 +393,9 @@ class TestOrchestrator {
   getLogsFrom(testId: string, offset: number, limit = 200): { entries: LogEntry[], nextOffset: number } {
     const active = this.active.get(testId)
     if (!active) return { entries: [], nextOffset: offset }
-    const entries = active.logBuffer.slice(offset, offset + limit)
-    return { entries, nextOffset: offset + entries.length }
+    const begin = Math.max(0, offset - active.logBase)
+    const entries = active.logBuffer.slice(begin, begin + limit)
+    return { entries, nextOffset: active.logBase + begin + entries.length }
   }
 
   getReport(testId: string): TestReport | null {

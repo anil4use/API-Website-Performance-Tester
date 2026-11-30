@@ -150,6 +150,7 @@ export interface BypassOptions {
 }
 
 export interface TestConfig {
+  allowLocal?: boolean
   id: string
   name: string
   type: TestType

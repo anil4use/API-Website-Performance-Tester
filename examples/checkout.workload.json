@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "name": "Checkout and catalog",
+  "origin": "http://127.0.0.1:4178",
+  "traffic": { "unit": "sessions", "profile": "steady", "rate": 8, "sessions": 2, "durationSeconds": 4, "count": 32 },
+  "budget": "conservative",
+  "journeys": [
+    {
+      "name": "Catalog", "weight": 1,
+      "steps": [{ "id": "browse", "url": "/catalog", "assertions": [{ "type": "status", "expected": 200 }], "delayMs": 180 }]
+    },
+    {
+      "name": "Checkout", "weight": 1, "onFailure": "stop",
+      "steps": [
+        { "id": "create", "method": "POST", "url": "/orders", "body": "{{session}}",
+          "extractors": [{ "source": "body_json", "variableName": "order", "expression": "id" }] },
+        { "id": "read", "url": "/orders/{{order}}", "assertions": [{ "type": "body_contains", "expected": "{{session}}" }] }
+      ]
+    }
+  ],
+  "browser": [
+    { "action": "goto", "value": "/form" },
+    { "action": "fill", "selector": "#name", "value": "Fixture user" },
+    { "action": "click", "selector": "button" },
+    { "action": "text", "selector": "#confirmation", "value": "Submitted" }
+  ],
+  "thresholds": { "maxErrorPercent": 0, "maxP95Ms": 1000, "maxMissed": 32 }
+}

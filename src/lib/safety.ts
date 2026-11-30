@@ -1,29 +1,6 @@
 import type { SafetyCheck } from './types'
 
-// Private IP ranges per RFC 1918, RFC 4193, and cloud metadata
-const PRIVATE_IP_PATTERNS = [
-  /^127\./,                          // loopback
-  /^10\./,                           // Class A private
-  /^192\.168\./,                     // Class C private
-  /^172\.(1[6-9]|2\d|3[01])\./,     // Class B private
-  /^169\.254\./,                     // link-local (AWS metadata)
-  /^::1$/,                           // IPv6 loopback
-  /^fc00:/,                          // IPv6 private
-  /^fe80:/,                          // IPv6 link-local
-  /^0\./,                            // reserved
-  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,  // CGNAT
-]
-
-const BLOCKED_HOSTS = [
-  'localhost',
-  '169.254.169.254',        // AWS/GCP metadata
-  '169.254.170.2',          // ECS metadata
-  'metadata.google.internal',
-  'metadata.goog',
-  '100.100.100.200',        // Alibaba metadata
-]
-
-const BLOCKED_SCHEMES = ['file', 'ftp', 'gopher', 'dict', 'ldap', 'ldaps']
+import { addressScope } from './address-scope'
 
 export function checkUrlSafety(rawUrl: string, allowLocal: boolean = false): SafetyCheck {
   const reasons: string[] = []
@@ -43,17 +20,6 @@ export function checkUrlSafety(rawUrl: string, allowLocal: boolean = false): Saf
     }
   }
 
-  // Block dangerous schemes
-  if (BLOCKED_SCHEMES.includes(parsed.protocol.replace(':', ''))) {
-    return {
-      safe: false,
-      reasons: [`Protocol "${parsed.protocol}" is not allowed. Use http:// or https://.`],
-      isLocal: false,
-      isPrivate: false,
-      requiresConfirmation: false,
-    }
-  }
-
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     return {
       safe: false,
@@ -64,39 +30,13 @@ export function checkUrlSafety(rawUrl: string, allowLocal: boolean = false): Saf
     }
   }
 
-  const hostname = parsed.hostname.toLowerCase()
-
-  // Check blocked hostnames (cloud metadata endpoints)
-  if (BLOCKED_HOSTS.includes(hostname)) {
-    if (hostname === 'localhost') {
-      isLocal = true
-    } else {
-      // Cloud metadata — always block unless explicitly flagged
-      return {
-        safe: false,
-        reasons: [`Host "${hostname}" is a cloud metadata endpoint and cannot be tested.`],
-        isLocal: false,
-        isPrivate: true,
-        requiresConfirmation: false,
-      }
-    }
+  const hostname = parsed.hostname
+  const scope = addressScope(hostname)
+  if (scope === 'blocked' || parsed.username || parsed.password) {
+    return { safe:false, reasons:['Metadata targets and embedded credentials are unavailable.'], isLocal:false, isPrivate:true, requiresConfirmation:false }
   }
-
-  // Check localhost variations
-  if (hostname === 'localhost' || hostname === '::1' || hostname === '[::1]') {
-    isLocal = true
-  }
-
-  // Check private IPs
-  for (const pattern of PRIVATE_IP_PATTERNS) {
-    if (pattern.test(hostname)) {
-      isPrivate = true
-      if (hostname.startsWith('127.') || hostname === 'localhost') {
-        isLocal = true
-      }
-      break
-    }
-  }
+  isLocal = scope === 'local'
+  isPrivate = scope === 'private' || isLocal
 
   if (isLocal || isPrivate) {
     if (!allowLocal) {

@@ -19,7 +19,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'URL is required' }, { status: 400 })
     }
 
-    const safety = checkUrlSafety(url, allowLocal ?? false)
+    const safety = checkUrlSafety(url, allowLocal === true)
     if (!safety.safe) {
       return NextResponse.json({ error: safety.reasons.join(' '), safety }, { status: 400 })
     }
@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
       body: config.body ? applyGenerators(config.body) : config.body,
     }
 
-    const result = await executeSingleRequest(url, resolvedConfig)
+    const result = await executeSingleRequest(url, resolvedConfig, allowLocal === true)
     return NextResponse.json(result)
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 })
