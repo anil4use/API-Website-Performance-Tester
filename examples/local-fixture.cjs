@@ -1,6 +1,6 @@
 const http = require('node:http')
 const { randomUUID } = require('node:crypto')
-function createFixture({ delayMs=35, wrong=false }={}) {
+function createFixture({ delayMs=100, wrong=false, allowedTestKey=null }={}) {
   const receipts=[], records=new Map()
   let simultaneous=0, peak=0, lastSubmit=0
   const server=http.createServer(async (req,res)=>{
@@ -17,6 +17,8 @@ function createFixture({ delayMs=35, wrong=false }={}) {
     }
     if(url.pathname==='/submit') {lastSubmit=time;return end(200,'Submitted')}
     if(url.pathname==='/limited'){res.setHeader('Retry-After','1');return end(429,'limited')}
+    if(url.pathname==='/protected')return end(req.headers['x-load-test-key']===allowedTestKey && allowedTestKey ? 200 : 403,
+      req.headers['x-load-test-key']===allowedTestKey && allowedTestKey ? 'allowed' : 'blocked')
     if(url.pathname==='/slow') return setTimeout(()=>end(200,'ok'),180)
     if(url.pathname==='/error') return end(503,'unavailable')
     if(url.pathname==='/orders' && req.method==='POST') {

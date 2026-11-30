@@ -206,6 +206,22 @@ test('a retried 429 remains a separate physical HTTP outcome', async () => {
   } finally { await f.close() }
 })
 
+test('Retry-After pauses new starts even when automatic retry is off', async () => {
+  const f = await fixture((_req, res, n) => {
+    if (n === 1) {
+      res.statusCode = 429
+      res.setHeader('Retry-After', '1')
+    }
+    res.end()
+  })
+  try {
+    const { report, a } = await run('rate-limit', f.url, { rateLimit: { concurrency: 1, totalRequests: 2, burstMode: false } })
+    assert.equal(a.started, 2)
+    assert.equal(report.metrics.status429, 1)
+    assert.ok(f.receipts[1].time - f.receipts[0].time >= 900)
+  } finally { await f.close() }
+})
+
 test('a manual stop drains its outstanding start before publishing a terminal report', async () => {
   let received
   const receipt = new Promise(resolve => { received = resolve })

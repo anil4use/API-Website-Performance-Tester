@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { LocalRun } from '@/lib/v2/runner'
 import { listResults, readResult, saveResult } from '@/lib/v2/history'
 import { resultCsv, resultHtml } from '@/lib/v2/result'
+import { parseWorkload } from '@/lib/v2/workload'
 
 export const dynamic = 'force-dynamic'
 declare global { var __workloadRuns: Map<string, LocalRun> | undefined }
@@ -29,8 +30,16 @@ export async function POST(req: NextRequest) {
     }
     const input = await req.json()
     if (input.action === 'start') {
-      if ([...runs.values()].some(x=>!x.result.finishedAt)) return NextResponse.json({error:'Another workload is active'},{status:409})
-      const run = new LocalRun(input.workload)
+      const workload = parseWorkload(input.workload)
+      const active = [...runs.values()].filter(x=>!x.result.finishedAt)
+      const workers = active.reduce((n,x)=>n+x.config.budget.workers,workload.budget.workers)
+      const inFlight = active.reduce((n,x)=>n+x.config.budget.inFlight,workload.budget.inFlight)
+      const rate = active.reduce((n,x)=>n+x.config.traffic.rate,workload.traffic.rate)
+      const browsers = active.filter(x=>x.config.browser.length).length + Number(workload.browser.length>0)
+      if (active.length>=4 || workers>4 || inFlight>32 || rate>50 || browsers>1) {
+        return NextResponse.json({error:'Combined run budget exceeded (4 runs, 4 workers, 32 in-flight HTTP attempts, 50 scheduled units/s, 1 browser). Lower the workloads or stop a run.'},{status:409})
+      }
+      const run = new LocalRun(workload)
       runs.set(run.result.id,run)
       void run.done.then(async r=>{
         try { await saveResult(r); runs.delete(r.id) }

@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { budgets, parseWorkload } from '../../lib/v2/workload'
+import { budgets, parseWorkload, type Workload } from '../../lib/v2/workload'
 import { resultCsv, resultHtml, type Result } from '../../lib/v2/result'
 import WorkloadResult from '../../components/WorkloadResult'
 import TestReportView from '../../components/TestReportView'
@@ -28,10 +28,11 @@ export default function Workloads() {
   const [source,setSource]=useState(fmt(example))
   const [id,setId]=useState(''), [r,setReport]=useState<Result|null>(null), [legacy,setLegacy]=useState<TestReport|null>(null)
   const [baseline,setBaseline]=useState<Result|null>(null), [history,setHistory]=useState<Entry[]>([])
+  const [activeRuns,setActiveRuns]=useState<string[]>([])
   const [error,setError]=useState(''), [starting,setStarting]=useState(false)
-  let parsed=null, parseError=''
+  let parsed: Workload | null=null, parseError=''
   try { parsed=parseWorkload(JSON.parse(source)) } catch(e) { parseError=(e as Error).message }
-  const busy=starting || !!(id && (!r || r.finishedAt==null))
+  const busy=starting
   function edit(path:string,key:string,value:unknown) {
     if (!parsed) return
     const copy=JSON.parse(JSON.stringify(parsed))
@@ -41,8 +42,9 @@ export default function Workloads() {
   }
   useEffect(()=>{
     let active=true
-    api().then(data=>{ if(active){setHistory(data.history);setId(data.active[0] ?? sessionStorage.getItem('workload-id') ?? '')} }).catch(e=>setError(e.message))
-    return ()=>{active=false}
+    api().then(data=>{ if(active){setHistory(data.history);setActiveRuns(data.active)} }).catch(e=>setError(e.message))
+    const timer=setInterval(()=>{api().then(data=>{if(active){setHistory(data.history);setActiveRuns(data.active)}}).catch(()=>{})},1000)
+    return ()=>{active=false;clearInterval(timer)}
   },[])
   useEffect(()=>{
     if(!id) return
@@ -53,7 +55,7 @@ export default function Workloads() {
         if(!active)return
         setReport(data);setLegacy(null);setError('')
         if(data.finishedAt==null) timer=setTimeout(poll,350)
-        else { const list=await api(); if(active)setHistory(list.history) }
+        else { const list=await api(); if(active){setHistory(list.history);setActiveRuns(list.active)} }
       } catch(e) { if(active){setError((e as Error).message);timer=setTimeout(poll,1500)} }
     }
     void poll()
@@ -63,7 +65,7 @@ export default function Workloads() {
     setStarting(true);setError('')
     try {
       const {id}=await api('',{action:'start',workload:parsed});setReport(null);setLegacy(null);setId(id)
-      sessionStorage.setItem('workload-id',id)
+      setActiveRuns(current=>[...current,id])
     } catch(e){setError((e as Error).message)} finally {setStarting(false)}
   }
   async function loadFile(file?:File, asBaseline=false) {
@@ -99,11 +101,14 @@ export default function Workloads() {
         <textarea aria-label="Workload JSON" className={inputStyle+' mt-3 h-80 font-mono text-xs'} value={source} disabled={busy} onChange={e=>setSource(e.target.value)}/></details>
       {parsed && <p>{parsed.journeys.map(j=>j.name+' × '+j.weight).join(' · ')}. Schedule up to {parsed.traffic.count} {parsed.traffic.unit} over {parsed.traffic.durationSeconds}s. Browser checks use one separate context.</p>}
       {(parseError||error)&&<p role="alert" className="text-amber-300">{error||parseError}</p>}
+      <p>Run up to four workloads together. Combined ceiling: 4 workers, 32 in-flight HTTP attempts, 50 scheduled units/s and one browser. Each run keeps its own report. The rate ceiling is a scheduler limit, not a promise of delivered load.</p>
       <div className="flex flex-wrap gap-2"><button className={button+' bg-blue-800'} disabled={busy||!parsed} onClick={start}>Run workload</button>
-      {busy && id && ['pause','resume','stop'].map(action=><button key={action} className={button} onClick={()=>api('',{action,id}).catch(e=>setError(e.message))}>{action}</button>)}</div>
+      {id && r?.finishedAt==null && ['pause','resume','stop'].map(action=><button key={action} className={button} onClick={()=>api('',{action,id}).catch(e=>setError(e.message))}>{action}</button>)}</div>
     </section>
     <div className="flex flex-wrap items-end gap-3">
-      <label>Run history<select className={inputStyle} disabled={busy} value={history.some(h=>h.id===id)?id:''} onChange={e=>{setId(e.target.value);sessionStorage.setItem('workload-id',e.target.value)}}><option value="">Select a report</option>
+      <label>Active runs<select className={inputStyle} value={activeRuns.includes(id)?id:''} onChange={e=>setId(e.target.value)}><option value="">Select a run</option>
+        {activeRuns.map(runId=><option key={runId} value={runId}>{runId}</option>)}</select></label>
+      <label>Run history<select className={inputStyle} disabled={busy} value={history.some(h=>h.id===id)?id:''} onChange={e=>setId(e.target.value)}><option value="">Select a report</option>
         {history.map(h=><option key={h.id} value={h.id}>{h.name} · {new Date(h.createdAt).toLocaleString()}</option>)}</select></label>
       <label>Baseline<select className={inputStyle} value={baseline?.id??''} onChange={e=>{if(!e.target.value)setBaseline(null);else api('?id='+e.target.value).then(setBaseline).catch(e=>setError(e.message))}}>
       <option value="">Select a baseline</option>{history.map(h=><option key={h.id} value={h.id}>{h.name} · {new Date(h.createdAt).toLocaleString()}</option>)}</select></label>

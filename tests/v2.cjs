@@ -37,6 +37,29 @@ test('versioned and legacy input, origin validation and portable outputs',()=>{
   assert.ok(!publicUrl(c.target).includes(secret))
 })
 
+test('a server-approved test credential permits requests without leaking the secret', async t => {
+  const secret='fixture-only-approval'
+  const f=await fixture(t,{allowedTestKey:secret})
+  const w=base(f.url,'/protected')
+  w.traffic={unit:'requests',rate:2,durationSeconds:1,count:1}
+  const blocked=await run(w)
+  assert.equal(blocked.httpFailures,1)
+  const old=process.env.PERF_SECRET_TEST_KEY
+  process.env.PERF_SECRET_TEST_KEY=secret
+  try {
+    w.journeys[0].steps[0].headers={'X-Load-Test-Key':'{{env.PERF_SECRET_TEST_KEY}}'}
+    const allowed=await run(w)
+    assert.equal(allowed.httpFailures,0)
+    assert.equal(allowed.successes,1)
+    assert.equal(f.receipts.length,2)
+    assert.ok(!JSON.stringify(allowed).includes(secret))
+    assert.ok(!resultCsv(allowed).includes(secret))
+  } finally {
+    if(old===undefined)delete process.env.PERF_SECRET_TEST_KEY
+    else process.env.PERF_SECRET_TEST_KEY=old
+  }
+})
+
 test('in-flight cap and resource thresholds produce accountable missed starts',async t=>{
   const f=await fixture(t)
   const w=base(f.url,'/slow');w.traffic={rate:20,durationSeconds:1,count:20};w.budget={workers:1,inFlight:1,cpuPercent:100,memoryMiB:2048}
@@ -65,6 +88,7 @@ test('mixed sessions isolate cookies and variables, with an overlapping real bro
   assert.ok(r.journeys.Catalog.passed>0 && r.journeys.Checkout.passed>0)
   const ids=f.receipts.filter(x=>x.id).map(x=>x.id)
   assert.equal(new Set(ids).size,r.starts);assert.equal(ids.length,r.httpResponses)
+  t.diagnostic('step latency '+JSON.stringify({read:r.journeys.Checkout.steps.read,browse:r.journeys.Catalog.steps.browse}))
   assert.ok(r.journeys.Checkout.steps.read.p95>r.journeys.Catalog.steps.browse.p95)
   t.diagnostic(JSON.stringify({starts:r.starts,missed:r.missed,receipts:ids.length,journeys:Object.fromEntries(Object.entries(r.journeys).map(([k,v])=>[k,v.passed])),browser:r.browser}))
 })
