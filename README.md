@@ -2,6 +2,14 @@
 
 A local dashboard and CLI for bounded tests against your own API or web app. Reports and workload files stay on the machine. The v2 workload runner uses JSON files and has no database requirement.
 
+## Live
+
+- **Live application:** https://api-website-performance-tester.onrender.com/
+- Classic dashboard: https://api-website-performance-tester.onrender.com/
+- Workload Studio: https://api-website-performance-tester.onrender.com/workloads
+
+The Render service may sleep when inactive, so the first request can take longer while it starts.
+
 ## Start
 
 ```powershell
